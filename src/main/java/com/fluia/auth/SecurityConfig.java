@@ -1,0 +1,42 @@
+package com.fluia.auth;
+
+import com.fluia.shared.FluiaProperties;
+import org.springframework.context.annotation.Bean;
+import org.springframework.context.annotation.Configuration;
+import org.springframework.http.HttpStatus;
+import org.springframework.security.config.annotation.web.builders.HttpSecurity;
+import org.springframework.security.config.http.SessionCreationPolicy;
+import org.springframework.security.core.userdetails.UserDetailsService;
+import org.springframework.security.core.userdetails.UsernameNotFoundException;
+import org.springframework.security.crypto.factory.PasswordEncoderFactories;
+import org.springframework.security.crypto.password.PasswordEncoder;
+import org.springframework.security.web.SecurityFilterChain;
+import org.springframework.security.web.authentication.HttpStatusEntryPoint;
+import org.springframework.security.web.authentication.UsernamePasswordAuthenticationFilter;
+
+@Configuration
+class SecurityConfig {
+    @Bean
+    SecurityFilterChain security(HttpSecurity http, AuthService auth, FluiaProperties props) throws Exception {
+        return http
+                .csrf(c -> c.spa())
+                .sessionManagement(s -> s.sessionCreationPolicy(SessionCreationPolicy.STATELESS))
+                .addFilterBefore(new SessionFilter(auth), UsernamePasswordAuthenticationFilter.class)
+                .authorizeHttpRequests(a -> {
+                    a.requestMatchers("/api/auth/csrf", "/api/auth/register", "/api/auth/login", "/api/auth/logout",
+                            "/api/auth/forgot", "/api/auth/reset", "/actuator/health/**").permitAll();
+                    if (props.apiDocs()) a.requestMatchers("/v3/api-docs/**", "/swagger-ui/**", "/swagger-ui.html").permitAll();
+                    a.anyRequest().authenticated();
+                })
+                .exceptionHandling(e -> e.authenticationEntryPoint(new HttpStatusEntryPoint(HttpStatus.UNAUTHORIZED)))
+                .formLogin(f -> f.disable()).httpBasic(b -> b.disable()).logout(l -> l.disable())
+                .build();
+    }
+
+    @Bean
+    PasswordEncoder passwordEncoder() { return PasswordEncoderFactories.createDelegatingPasswordEncoder(); }
+
+    /** Evita el usuario en memoria que Spring crearía por defecto. */
+    @Bean
+    UserDetailsService noUsers() { return name -> { throw new UsernameNotFoundException(name); }; }
+}

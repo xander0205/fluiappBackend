@@ -1,0 +1,11 @@
+target/
+.idea/
+.vscode/
+*.iml
+.env
+*.log
+# Archivos financieros: nunca se versionan
+*.xlsx
+*.xls
+*.csv
+*.dump

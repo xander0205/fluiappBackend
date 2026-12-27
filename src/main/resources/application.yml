@@ -1,0 +1,33 @@
+spring:
+  application.name: fluia
+  datasource:
+    url: ${FLUIA_DB_URL}
+    username: ${FLUIA_DB_USER}
+    password: ${FLUIA_DB_PASSWORD}
+    hikari.maximum-pool-size: 10
+  mail:
+    host: ${FLUIA_MAIL_HOST:localhost}
+    port: ${FLUIA_MAIL_PORT:1025}
+    properties.mail.smtp: { connectiontimeout: 3000, timeout: 3000, writetimeout: 3000 }
+  servlet.multipart: { max-file-size: 5MB, max-request-size: 6MB }
+  mvc.problemdetails.enabled: true
+  # Un campo booleano ausente equivale a falso; los obligatorios se validan aparte.
+  jackson.deserialization.fail-on-null-for-primitives: false
+  threads.virtual.enabled: true
+server:
+  forward-headers-strategy: native
+  error.include-message: never
+  shutdown: graceful
+management:
+  endpoints.web.exposure.include: health
+  endpoint.health.probes.enabled: true
+  health.mail.enabled: false
+springdoc:
+  api-docs.enabled: ${FLUIA_API_DOCS:false}
+  swagger-ui.enabled: ${FLUIA_API_DOCS:false}
+fluia:
+  public-url: ${FLUIA_PUBLIC_URL:http://localhost:4310}
+  mail-from: ${FLUIA_MAIL_FROM:no-responder@fluia.local}
+  secure-cookie: ${FLUIA_SECURE_COOKIE:true}
+  default-plan: ${FLUIA_DEFAULT_PLAN:FREE}
+  api-docs: ${FLUIA_API_DOCS:false}

@@ -56,7 +56,7 @@ class InsightController {
     }
 
     @GetMapping("/dashboard") InsightService.Dashboard dashboard(@PathVariable UUID hid, @RequestParam LocalDate from, @RequestParam LocalDate to) { range(from, to); return insight.dashboard(access.view(hid), from, to); }
-    @GetMapping("/cashflow") CashFlowService.Result cashflow(@PathVariable UUID hid, @RequestParam(defaultValue = "30") int days) { return cashFlow.project(access.view(hid), Math.clamp(days, 1, 366)); }
+    @GetMapping("/cashflow") CashFlowService.Result cashflow(@PathVariable UUID hid, @RequestParam(defaultValue = "30") int days, @RequestParam(defaultValue = "false") boolean budget) { return cashFlow.project(access.view(hid), Math.clamp(days, 1, 366), budget); }
 
     @GetMapping("/reports") Report report(@PathVariable UUID hid, @RequestParam YearMonth from, @RequestParam YearMonth to) {
         Member m = access.view(hid);

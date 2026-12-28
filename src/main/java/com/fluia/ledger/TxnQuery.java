@@ -18,7 +18,7 @@ public class TxnQuery {
     public record View(UUID id, TxnService.Type type, UUID fromAccountId, String fromAccount, UUID toAccountId, String toAccount, UUID categoryId, String category,
                        BigDecimal amount, BigDecimal interest, BigDecimal insurance, BigDecimal fees, LocalDate txnDate, LocalDate effectiveDate,
                        OffsetDateTime createdAt, String description, String notes, String tags, String nature, int installments, UUID responsibleId,
-                       String responsible, UUID parentId, boolean reconciled, int attachments, boolean shared) {}
+                       String responsible, UUID parentId, boolean reconciled, int attachments, boolean shared, BigDecimal lateInterest, boolean extraPayment) {}
 
     public record Page(List<View> items, long total, BigDecimal income, BigDecimal expense) {}
 
@@ -33,7 +33,7 @@ public class TxnQuery {
               t.to_account_id,CASE WHEN d.is_private AND d.owner_id<>:uid THEN 'Cuenta privada' ELSE d.name END to_account,
               t.category_id,c.name category,t.amount,t.interest,t.insurance,t.fees,t.txn_date,t.effective_date,t.created_at,t.description,t.notes,
               array_to_string(t.tags,',') tags,t.nature,t.installments,t.responsible_id,r.full_name responsible,t.parent_id,t.reconciled,
-              (SELECT count(*) FROM attachment x WHERE x.txn_id=t.id)::int attachments, EXISTS (SELECT 1 FROM expense_share s WHERE s.txn_id=t.id) shared""";
+              (SELECT count(*) FROM attachment x WHERE x.txn_id=t.id)::int attachments, EXISTS (SELECT 1 FROM expense_share s WHERE s.txn_id=t.id) shared,t.late_interest,t.extra_payment""";
     private static final String FILTER = " " + """
              AND (CAST(:from AS date) IS NULL OR t.effective_date>=:from) AND (CAST(:to AS date) IS NULL OR t.effective_date<=:to)
              AND (CAST(:acc AS uuid) IS NULL OR t.from_account_id=:acc OR t.to_account_id=:acc)

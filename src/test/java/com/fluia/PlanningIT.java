@@ -63,6 +63,28 @@ class PlanningIT extends ApiTest {
         for (int d : new int[] {15, 30, 60, 90, 365}) ok(u.get("/cashflow?days=" + d));
     }
 
+    @Test void elFlujoSumaElPresupuestoSinContarDosVeces() {
+        User u = new User("ana");
+        UUID bank = u.account("Banco", "BANK", "5000"), food = u.category("FOOD");
+        UUID sub = ok(u.post("/categories", Map.of("name", "Restaurantes", "kind", "EXPENSE", "parentId", food))).id();
+        // Mes siguiente completo: así el resultado no depende del día en que se corre la prueba.
+        YearMonth next = YearMonth.from(TODAY).plusMonths(1);
+        int days = (int) java.time.temporal.ChronoUnit.DAYS.between(TODAY, next.atEndOfMonth());
+        ok(u.put("/budgets", Map.of("month", next.toString(), "categoryId", food, "amount", 1000)));
+        ok(u.put("/budgets", Map.of("month", next.toString(), "categoryId", sub, "amount", 200)));
+        ok(u.post("/recurring", Map.of("kind", "EXPENSE", "name", "Mercado fijo", "amount", 300, "categoryId", sub, "accountId", bank, "frequency", "MONTHLY", "startDate", next.atDay(10).toString())));
+        assertThat(u.get("/cashflow?days=" + days).num("/projection/closing")).isEqualByComparingTo("4700");
+        var r = u.get("/cashflow?budget=true&days=" + days);
+        assertThat(r.num("/projection/closing")).isEqualByComparingTo("4000");
+        assertThat(r.text()).contains("Lo que queda de Alimentación").contains("Sin presupuesto para");
+        // Lo ya gastado baja lo que queda, y pasarse del presupuesto no suma dinero.
+        ok(u.put("/budgets", Map.of("month", MONTH, "categoryId", food, "amount", 500)));
+        ok(u.txn("EXPENSE", bank, null, "FOOD", "100"));
+        assertThat(u.get("/cashflow?budget=true&days=" + days).num("/projection/closing")).isEqualByComparingTo("3500");
+        ok(u.txn("EXPENSE", bank, null, "FOOD", "600"));
+        assertThat(u.get("/cashflow?budget=true&days=" + days).num("/projection/closing")).isEqualByComparingTo("3300");
+    }
+
     @Test void confirmarUnVencimientoSoloUnaVez() {
         User u = new User("ana");
         UUID bank = u.account("Banco", "BANK", "1000"), loan = u.account("Crédito", "LOAN", "500", Map.of("loan", Map.of("loanType", "PERSONAL", "rate", 1, "rateType", "MV", "remainingInstallments", 5, "paymentDay", 5)));

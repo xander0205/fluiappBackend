@@ -47,8 +47,10 @@ class TransferController {
     private final AccountRepository accounts;
     private final JdbcClient db;
     private final Audit audit;
+    private final TemplateImport templates;
 
-    TransferController(Access access, ImportService imports, TxnQuery txns, AccountRepository accounts, JdbcClient db, Audit audit) {
+    TransferController(Access access, ImportService imports, TxnQuery txns, AccountRepository accounts, JdbcClient db, Audit audit, TemplateImport templates) {
+        this.templates = templates;
         this.access = access; this.imports = imports; this.txns = txns; this.accounts = accounts; this.db = db; this.audit = audit;
     }
 
@@ -56,6 +58,12 @@ class TransferController {
     @PostMapping("/imports/{id}/preview") ImportService.Preview preview(@PathVariable UUID hid, @PathVariable UUID id, @Valid @RequestBody ImportService.Mapping r) { return imports.preview(access.edit(hid), id, r); }
     @PostMapping("/imports/{id}/confirm-budget") ImportService.Result budget(@PathVariable UUID hid, @PathVariable UUID id, @Valid @RequestBody ImportService.BudgetConfirm r) { return imports.confirmBudget(access.edit(hid), id, r); }
     @PostMapping("/imports/{id}/confirm-table") ImportService.Result table(@PathVariable UUID hid, @PathVariable UUID id, @Valid @RequestBody ImportService.TableConfirm r) { return imports.confirmTable(access.edit(hid), id, r); }
+    @PostMapping("/imports/{id}/confirm-template") ImportService.Result template(@PathVariable UUID hid, @PathVariable UUID id, @Valid @RequestBody ImportService.TemplateConfirm r) { return imports.confirmTemplate(access.edit(hid), id, r); }
+    @GetMapping("/templates/{slug}") ResponseEntity<byte[]> template(@PathVariable UUID hid, @PathVariable String slug, @RequestParam(defaultValue = "false") boolean samples) throws IOException {
+        byte[] file = templates.file(access.view(hid), slug, samples);
+        return ResponseEntity.ok().contentType(MediaType.parseMediaType("application/vnd.openxmlformats-officedocument.spreadsheetml.sheet"))
+                .header(HttpHeaders.CONTENT_DISPOSITION, ContentDisposition.attachment().filename("plantilla-" + slug + (samples ? "-ejemplo" : "") + ".xlsx").build().toString()).body(file);
+    }
     @DeleteMapping("/imports/{id}") void cancel(@PathVariable UUID hid, @PathVariable UUID id) { imports.cancel(access.edit(hid), id); }
 
     @GetMapping("/export/{what}") ResponseEntity<byte[]> export(@PathVariable UUID hid, @PathVariable String what, @RequestParam(defaultValue = "xlsx") String format, @RequestParam LocalDate from, @RequestParam LocalDate to) throws IOException {
@@ -74,9 +82,9 @@ class TransferController {
 
     private List<List<Object>> movements(Member m, LocalDate from, LocalDate to) {
         List<List<Object>> rows = new ArrayList<>();
-        rows.add(List.of("Fecha", "Tipo", "Descripción", "Categoría", "Origen", "Destino", "Valor", "Intereses", "Seguros", "Cargos", "Responsable", "Etiquetas"));
+        rows.add(List.of("Fecha", "Tipo", "Descripción", "Categoría", "Origen", "Destino", "Valor", "Intereses", "De ellos, mora", "Seguros", "Cargos", "Responsable", "Etiquetas"));
         for (var t : txns.all(m, new TxnQuery.Filter(from, to, null, null, null, null)))
-            rows.add(java.util.Arrays.asList(t.effectiveDate(), label(t.type().name()), t.description(), t.category(), t.fromAccount(), t.toAccount(), t.amount(), t.interest(), t.insurance(), t.fees(), t.responsible(), t.tags()));
+            rows.add(java.util.Arrays.asList(t.effectiveDate(), t.extraPayment() ? "Abono extra a crédito" : label(t.type().name()), t.description(), t.category(), t.fromAccount(), t.toAccount(), t.amount(), t.interest(), t.lateInterest(), t.insurance(), t.fees(), t.responsible(), t.tags()));
         return rows;
     }
 

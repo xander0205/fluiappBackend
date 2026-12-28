@@ -1,5 +1,6 @@
 package com.fluia.insight;
 
+import com.fluia.engine.Money;
 import com.fluia.ledger.AccountRepository;
 import com.fluia.ledger.AccountRow;
 import com.fluia.ledger.AccountService;
@@ -9,10 +10,8 @@ import com.fluia.planning.RecurringService;
 import com.fluia.shared.Member;
 import com.fluia.shared.Dates;
 import java.math.BigDecimal;
-import java.text.NumberFormat;
 import java.time.LocalDate;
 import java.util.List;
-import java.util.Locale;
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
 import org.springframework.jdbc.core.simple.JdbcClient;
@@ -42,12 +41,16 @@ public class NotificationService {
     void refresh(Member m) {
         LocalDate today = m.today();
         for (var d : recurring.dues(m, today.plusDays(60))) {
-            if (d.dueDate().isAfter(today.plusDays(d.reminderDays()))) continue;
+            if (d.dueDate().isAfter(today.plusDays(d.reminderDays())) || d.autoPost() && !d.overdue()) continue;
             boolean income = d.kind() == RecurringService.Kind.INCOME;
             send(m, new Alert("DUE", d.overdue() && !income ? "DANGER" : "INFO", d.name() + (d.overdue() ? (income ? " sin confirmar" : " está vencido") : income ? " está por llegar" : " vence pronto"),
                     "Fecha: " + d.dueDate() + ". Valor: " + money(d.amount()) + ".", "due:" + d.recurringId() + ":" + d.dueDate() + ":" + d.overdue()));
         }
+        for (var p : recurring.recentlyPosted(m))
+            send(m, new Alert("AUTO_CHARGE", "INFO", "Se registró " + p.name(), money(p.amount()) + " con " + p.account() + " el " + Dates.day(p.dueDate()) + ". Si no te lo cobraron, anula el movimiento.", "auto:" + p.recurringId() + ":" + p.dueDate()));
         for (AccountRow a : accounts.active(m)) {
+            LocalDate cut = a.missingCut(today);
+            if (cut != null) send(m, new Alert("STATEMENT", "INFO", "Ya cerró el período de " + a.name(), "Corte del " + Dates.day(cut) + ". Registra el valor del extracto para saber cuánto pagar.", "statement:" + a.id() + ":" + cut));
             LocalDate due = a.type().debt() && a.debt().signum() > 0 ? AccountService.nextDue(a, today) : null;
             if (due != null && !due.isAfter(today.plusDays(5)))
                 send(m, new Alert("DEBT_DUE", due.isBefore(today) ? "DANGER" : "WARNING", "Pago de " + a.name(), (due.isBefore(today) ? "Venció el " : "Vence el ") + Dates.day(due) + ".", "debt:" + a.id() + ":" + due + ":" + due.isBefore(today)));
@@ -67,11 +70,7 @@ public class NotificationService {
         if (inserted > 0) channels.forEach(c -> c.deliver(m, a));
     }
 
-    private static String money(BigDecimal v) {
-        NumberFormat f = NumberFormat.getCurrencyInstance(Locale.of("es", "CO"));
-        f.setMaximumFractionDigits(0);
-        return f.format(v);
-    }
+    private static String money(BigDecimal v) { return Money.pesos(v); }
 
     @Scheduled(cron = "0 5 11 * * *")
     void daily() {

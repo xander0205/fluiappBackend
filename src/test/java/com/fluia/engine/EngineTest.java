@@ -32,6 +32,30 @@ class EngineTest {
     }
 
     // --- amortización
+    @Test void interesPorDiasReales() {
+        // 100.000.000 al 12 % NMV. De 31 dic a 31 ene: 31 días. 100M × 0,12 × 31/360 = 1.033.333,33 y × 31/365 = 1.019.178,08
+        for (var c : Map.of(Rates.DayCount.MONTH, "1000000", Rates.DayCount.DAYS_360, "1033333.33", Rates.DayCount.DAYS_365, "1019178.08").entrySet()) {
+            var p = Amortization.plan(bd("100000000"), bd("0.01"), 120, null, Money.ZERO, new Amortization.Calendar(JAN31, 31, c.getKey()), Map.of(), Amortization.Extra.REDUCE_TERM);
+            assertThat(p.rows().getFirst().interest()).isEqualByComparingTo(c.getValue());
+            assertThat(p.rows()).hasSize(120);
+            assertThat(p.rows().getLast().closing()).isEqualByComparingTo("0");
+            // La cuota calculada es pareja: la última solo absorbe diferencias pequeñas.
+            assertThat(p.rows().getLast().installment().doubleValue()).isCloseTo(p.rows().getFirst().installment().doubleValue(), org.assertj.core.data.Offset.offset(p.rows().getFirst().installment().doubleValue() * 0.1));
+        }
+        var feb = Amortization.plan(bd("1000"), bd("0.01"), 3, null, Money.ZERO, new Amortization.Calendar(LocalDate.of(2027, 2, 28), 31, Rates.DayCount.DAYS_360), Map.of(), Amortization.Extra.REDUCE_TERM);
+        assertThat(feb.rows()).extracting(Amortization.Row::dueDate).containsExactly(LocalDate.of(2027, 2, 28), LocalDate.of(2027, 3, 31), LocalDate.of(2027, 4, 30));
+        assertThat(feb.rows().getFirst().interest()).isEqualByComparingTo("9.33"); // 28 días
+    }
+
+    @Test void reconoceComoCobraElBanco() {
+        LocalDate paid = LocalDate.of(2027, 1, 31);
+        assertThat(Amortization.explain(bd("100000000"), bd("1033333.33"), bd("0.01"), paid, 31)).containsExactly(Rates.DayCount.DAYS_360);
+        assertThat(Amortization.explain(bd("100000000"), bd("1019178.08"), bd("0.01"), paid, 31)).containsExactly(Rates.DayCount.DAYS_365);
+        assertThat(Amortization.explain(bd("100000000"), bd("1000000"), bd("0.01"), paid, 31)).containsExactly(Rates.DayCount.MONTH);
+        assertThat(Amortization.explain(bd("100000000"), bd("1000000"), bd("0.01"), LocalDate.of(2027, 5, 30), 30)).as("30 días no distinguen").hasSize(2);
+        assertThat(Amortization.explain(bd("100000000"), bd("1500000"), bd("0.01"), paid, 31)).isEmpty();
+    }
+
     @Test void cuotaFijaConValorConocido() {
         // 1.000.000 al 1 % mensual a 12 meses: 88.848,79 (valor de referencia de la fórmula de anualidad)
         assertThat(Amortization.installment(bd("1000000"), bd("0.01"), 12)).isEqualByComparingTo("88848.79");

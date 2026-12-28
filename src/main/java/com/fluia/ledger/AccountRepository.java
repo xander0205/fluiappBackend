@@ -18,13 +18,19 @@ public class AccountRepository {
               coalesce((SELECT sum(m.amount) FROM pocket k JOIN pocket_movement m ON m.pocket_id=k.id
                          WHERE k.account_id=a.id AND m.moved_on<=:asOf),0) reserved,
               c.credit_limit,c.cut_day,c.due_day,c.annual_rate,c.monthly_fee,c.planned_payment,
-              l.loan_type,l.rate,l.rate_type,l.remaining_installments,l.installment,l.insurance,l.payment_day,l.original_amount,l.start_date,
+              coalesce(l.loan_type_id::text,l.loan_type) loan_type,l.rate,l.rate_type,l.remaining_installments,l.installment,l.insurance,l.payment_day,l.original_amount,l.start_date,
               (SELECT count(*) FROM txn t WHERE t.to_account_id=a.id AND t.status='POSTED' AND t.type='DEBT_PAYMENT'
-                 AND (t.interest>0 OR l.rate=0))::int regular_payments,
+                 AND NOT t.extra_payment AND (t.interest>0 OR l.rate=0))::int regular_payments,
               (SELECT max(t.effective_date) FROM txn t WHERE t.to_account_id=a.id AND t.status='POSTED' AND t.type='DEBT_PAYMENT'
-                 AND (a.type='CREDIT_CARD' OR t.interest>0 OR l.rate=0)) last_payment
+                 AND NOT t.extra_payment AND (a.type='CREDIT_CARD' OR t.interest>0 OR l.rate=0)) last_payment,
+              s.cut_date statement_cut,s.due_date statement_due,s.total statement_total,s.minimum statement_minimum,
+              coalesce((SELECT sum(t.amount) FROM txn t WHERE t.to_account_id=a.id AND t.status='POSTED' AND t.type='DEBT_PAYMENT' AND t.effective_date>s.cut_date),0) statement_paid,
+              coalesce(lt.name,lc.name) loan_type_name,l.agreed_installments,l.last_digits,l.rate_behavior,l.day_count
             FROM account a JOIN app_user u ON u.id=a.owner_id
             LEFT JOIN card_detail c ON c.account_id=a.id LEFT JOIN loan_detail l ON l.account_id=a.id
+            LEFT JOIN loan_type_catalog lc ON lc.code=l.loan_type
+            LEFT JOIN loan_type lt ON lt.household_id=a.household_id AND (lt.id=l.loan_type_id OR l.loan_type_id IS NULL AND lt.catalog_code=l.loan_type)
+            LEFT JOIN LATERAL (SELECT * FROM card_statement x WHERE x.account_id=a.id ORDER BY x.cut_date DESC LIMIT 1) s ON true
             WHERE a.household_id=:hid AND (NOT a.is_private OR a.owner_id=:uid)""";
 
     private final JdbcClient db;

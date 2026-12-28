@@ -51,6 +51,12 @@ public final class CardPurchase {
         return date.isBefore(from) ? day(YearMonth.from(from).plusMonths(1), dayOfMonth) : date;
     }
 
+    /** Última fecha con ese día del mes, anterior a la indicada. */
+    public static LocalDate previousDay(LocalDate before, int dayOfMonth) {
+        LocalDate date = day(YearMonth.from(before), dayOfMonth);
+        return date.isBefore(before) ? date : day(YearMonth.from(before).minusMonths(1), dayOfMonth);
+    }
+
     private static LocalDate day(YearMonth month, int day) {
         return month.atDay(Math.min(day, month.lengthOfMonth()));
     }

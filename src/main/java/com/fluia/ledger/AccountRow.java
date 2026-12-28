@@ -1,5 +1,6 @@
 package com.fluia.ledger;
 
+import com.fluia.engine.CardPurchase;
 import com.fluia.engine.Rates;
 import java.math.BigDecimal;
 import java.time.LocalDate;
@@ -12,9 +13,26 @@ public record AccountRow(UUID id, String name, AccountType type, String institut
                          BigDecimal creditLimit, Integer cutDay, Integer dueDay, BigDecimal annualRate, BigDecimal monthlyFee,
                          BigDecimal plannedPayment, String loanType, BigDecimal rate, Rates.Type rateType,
                          Integer remainingInstallments, BigDecimal installment, BigDecimal insurance, Integer paymentDay,
-                         BigDecimal originalAmount, LocalDate startDate, int regularPayments, LocalDate lastPayment) {
+                         BigDecimal originalAmount, LocalDate startDate, int regularPayments, LocalDate lastPayment,
+                         LocalDate statementCut, LocalDate statementDue, BigDecimal statementTotal, BigDecimal statementMinimum, BigDecimal statementPaid,
+                         String loanTypeName, Integer agreedInstallments, String lastDigits, String rateBehavior, Rates.DayCount dayCount) {
 
     public BigDecimal debt() { return type.debt() ? balance.negate().max(BigDecimal.ZERO) : BigDecimal.ZERO; }
+
+    /** Lo que falta pagar del último extracto, sin superar la deuda. */
+    public BigDecimal statementPending() { return statementCut == null ? BigDecimal.ZERO : statementTotal.subtract(statementPaid).max(BigDecimal.ZERO).min(debt()); }
+
+    /** El extracto sigue por pagar. Vencido y con el mínimo cubierto, el resto pasa al siguiente. */
+    public boolean statementOpen(LocalDate today) {
+        return statementPending().signum() > 0 && (!statementDue.isBefore(today) || statementMinimum == null || statementPaid.compareTo(statementMinimum) < 0);
+    }
+
+    /** Último corte que ya pasó sin extracto registrado; null si no falta. */
+    public LocalDate missingCut(LocalDate today) {
+        if (type != AccountType.CREDIT_CARD || cutDay == null) return null;
+        LocalDate cut = CardPurchase.previousDay(today, cutDay);
+        return !cut.isAfter(openingDate) || statementCut != null && statementCut.isAfter(cut.minusDays(15)) ? null : cut;
+    }
 
     public BigDecimal available() { return balance.subtract(reserved); }
 

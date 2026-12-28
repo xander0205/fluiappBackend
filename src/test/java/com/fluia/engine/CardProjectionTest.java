@@ -31,4 +31,10 @@ class CardProjectionTest {
         assertThat(p).extracting(CardProjection.Payment::date).containsExactly(LocalDate.of(2027, 1, 30), LocalDate.of(2027, 2, 28), LocalDate.of(2027, 3, 30));
         assertThat(p.getLast().principal()).isEqualByComparingTo("50");
     }
+
+    @Test void elCorteAnteriorRespetaMesesCortosYElMismoDia() {
+        assertThat(CardPurchase.previousDay(LocalDate.of(2027, 3, 15), 15)).isEqualTo(LocalDate.of(2027, 2, 15));
+        assertThat(CardPurchase.previousDay(LocalDate.of(2027, 3, 16), 15)).isEqualTo(LocalDate.of(2027, 3, 15));
+        assertThat(CardPurchase.previousDay(LocalDate.of(2027, 3, 10), 31)).isEqualTo(LocalDate.of(2027, 2, 28));
+    }
 }

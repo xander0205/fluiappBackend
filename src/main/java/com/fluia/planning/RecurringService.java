@@ -1,8 +1,10 @@
 package com.fluia.planning;
 
+import com.fluia.engine.Money;
 import com.fluia.engine.Recurrence;
 import com.fluia.ledger.AccountRepository;
 import com.fluia.ledger.AccountRow;
+import com.fluia.ledger.AccountType;
 import com.fluia.ledger.TxnService;
 import com.fluia.shared.ApiException;
 import com.fluia.shared.Member;
@@ -19,11 +21,18 @@ import java.sql.Types;
 import java.time.LocalDate;
 import java.util.ArrayList;
 import java.util.Comparator;
+import java.util.HashSet;
 import java.util.List;
 import java.util.UUID;
+import org.slf4j.Logger;
+import org.slf4j.LoggerFactory;
+import org.springframework.boot.context.event.ApplicationReadyEvent;
+import org.springframework.context.event.EventListener;
 import org.springframework.jdbc.core.simple.JdbcClient;
+import org.springframework.scheduling.annotation.Scheduled;
 import org.springframework.stereotype.Service;
 import org.springframework.transaction.annotation.Transactional;
+import org.springframework.transaction.support.TransactionTemplate;
 
 @Service
 public class RecurringService {
@@ -31,32 +40,35 @@ public class RecurringService {
 
     public record Request(@NotNull Kind kind, @NotBlank @Size(max = 120) String name, @NotNull @PositiveOrZero @Digits(integer = 15, fraction = 2) BigDecimal amount,
                           UUID categoryId, UUID accountId, UUID debtAccountId, @NotNull Recurrence.Frequency frequency, @NotNull LocalDate startDate, LocalDate endDate,
-                          @Min(0) @Max(60) Integer reminderDays, boolean needsReview, boolean isPrivate, Boolean active) {}
+                          @Min(0) @Max(60) Integer reminderDays, boolean needsReview, boolean isPrivate, Boolean active, Boolean autoPost) {}
 
     public record Item(UUID id, UUID ownerId, Kind kind, String name, BigDecimal amount, UUID categoryId, String category, UUID accountId, String account, UUID debtAccountId,
-                       String debtAccount, Recurrence.Frequency frequency, LocalDate startDate, LocalDate endDate, int reminderDays, boolean needsReview, boolean isPrivate, boolean active) {}
+                       String debtAccount, Recurrence.Frequency frequency, LocalDate startDate, LocalDate endDate, int reminderDays, boolean needsReview, boolean isPrivate, boolean active, LocalDate autoSince) {}
 
-    public record Due(UUID recurringId, Kind kind, String name, BigDecimal amount, LocalDate dueDate, boolean overdue, int reminderDays, UUID categoryId, UUID accountId, UUID debtAccountId, boolean needsReview) {}
+    public record Due(UUID recurringId, Kind kind, String name, BigDecimal amount, LocalDate dueDate, boolean overdue, int reminderDays, UUID categoryId, UUID accountId, UUID debtAccountId, boolean needsReview, boolean autoPost) {}
 
     public record Confirm(@NotNull UUID accountId, UUID debtAccountId, UUID categoryId, @NotNull @Positive @Digits(integer = 15, fraction = 2) BigDecimal amount, @NotNull LocalDate date,
                           @PositiveOrZero @Digits(integer = 15, fraction = 2) BigDecimal interest, @PositiveOrZero @Digits(integer = 15, fraction = 2) BigDecimal insurance,
-                          @PositiveOrZero @Digits(integer = 15, fraction = 2) BigDecimal fees) {}
+                          @PositiveOrZero @Digits(integer = 15, fraction = 2) BigDecimal fees, @PositiveOrZero @Digits(integer = 15, fraction = 2) BigDecimal lateInterest) {}
 
     /** Cuánto tiempo sigue apareciendo un vencimiento sin resolver. */
     static final int OVERDUE_DAYS = 60;
+    static final String AUTO_TAG = "automático";
 
     private static final String SELECT = """
             SELECT r.id,r.owner_id,r.kind,r.name,r.amount,r.category_id,c.name category,r.account_id,a.name account,r.debt_account_id,d.name debt_account,
-              r.frequency,r.start_date,r.end_date,r.reminder_days,r.needs_review,r.is_private,r.active
+              r.frequency,r.start_date,r.end_date,r.reminder_days,r.needs_review,r.is_private,r.active,r.auto_since
             FROM recurring r LEFT JOIN category c ON c.id=r.category_id LEFT JOIN account a ON a.id=r.account_id LEFT JOIN account d ON d.id=r.debt_account_id
             WHERE r.household_id=:h AND (NOT r.is_private OR r.owner_id=:uid) AND (a.id IS NULL OR NOT a.is_private OR a.owner_id=:uid)
               AND (d.id IS NULL OR NOT d.is_private OR d.owner_id=:uid)""";
 
+    private static final Logger log = LoggerFactory.getLogger(RecurringService.class);
     private final JdbcClient db;
     private final AccountRepository accounts;
     private final TxnService txns;
+    private final TransactionTemplate tx;
 
-    RecurringService(JdbcClient db, AccountRepository accounts, TxnService txns) { this.db = db; this.accounts = accounts; this.txns = txns; }
+    RecurringService(JdbcClient db, AccountRepository accounts, TxnService txns, TransactionTemplate tx) { this.db = db; this.accounts = accounts; this.txns = txns; this.tx = tx; }
 
     public List<Item> list(Member m) { return db.sql(SELECT + " ORDER BY r.active DESC, r.kind, lower(r.name)").param("h", m.householdId()).param("uid", m.userId()).query(Item.class).list(); }
 
@@ -68,8 +80,8 @@ public class RecurringService {
     public UUID create(Member m, Request r) {
         check(m, r);
         return bind(db.sql("""
-                INSERT INTO recurring (household_id,owner_id,kind,name,amount,category_id,account_id,debt_account_id,frequency,start_date,end_date,reminder_days,needs_review,is_private,active)
-                VALUES (:h,:owner,:kind,:name,:amount,:cat,:acc,:debt,:freq,:start,:end,:remind,:review,:private,:active) RETURNING id"""), r)
+                INSERT INTO recurring (household_id,owner_id,kind,name,amount,category_id,account_id,debt_account_id,frequency,start_date,end_date,reminder_days,needs_review,is_private,active,auto_since)
+                VALUES (:h,:owner,:kind,:name,:amount,:cat,:acc,:debt,:freq,:start,:end,:remind,:review,:private,:active,:auto) RETURNING id"""), m, r)
                 .param("h", m.householdId()).param("owner", m.userId()).query(UUID.class).single();
     }
 
@@ -79,7 +91,7 @@ public class RecurringService {
         check(m, r);
         bind(db.sql("""
                 UPDATE recurring SET kind=:kind,name=:name,amount=:amount,category_id=:cat,account_id=:acc,debt_account_id=:debt,frequency=:freq,start_date=:start,end_date=:end,
-                  reminder_days=:remind,needs_review=:review,is_private=:private,active=:active WHERE id=:id"""), r).param("id", id).update();
+                  reminder_days=:remind,needs_review=:review,is_private=:private,active=:active,auto_since=:auto WHERE id=:id"""), m, r).param("id", id).update();
     }
 
     /** Si ya tiene historial se desactiva; si no, se elimina. */
@@ -90,13 +102,19 @@ public class RecurringService {
         else db.sql("DELETE FROM recurring WHERE id=?").param(id).update();
     }
 
-    private static JdbcClient.StatementSpec bind(JdbcClient.StatementSpec s, Request r) {
+    private static JdbcClient.StatementSpec bind(JdbcClient.StatementSpec s, Member m, Request r) {
         return s.param("kind", r.kind().name()).param("name", r.name().trim()).param("amount", r.amount()).param("cat", r.categoryId(), Types.OTHER).param("acc", r.accountId(), Types.OTHER)
                 .param("debt", r.debtAccountId(), Types.OTHER).param("freq", r.frequency().name()).param("start", r.startDate()).param("end", r.endDate(), Types.DATE)
-                .param("remind", r.reminderDays() == null ? 3 : r.reminderDays()).param("review", r.needsReview()).param("private", r.isPrivate()).param("active", !Boolean.FALSE.equals(r.active()));
+                .param("remind", r.reminderDays() == null ? 3 : r.reminderDays()).param("review", r.needsReview()).param("private", r.isPrivate()).param("active", !Boolean.FALSE.equals(r.active()))
+                // Cada cambio reinicia la fecha: nunca se registran cobros anteriores sin que la persona los confirme.
+                .param("auto", Boolean.TRUE.equals(r.autoPost()) ? m.today() : null, Types.DATE);
     }
 
     private void check(Member m, Request r) {
+        if (Boolean.TRUE.equals(r.autoPost())) {
+            if (r.kind() != Kind.EXPENSE || r.accountId() == null || accounts.get(m, r.accountId()).type() != AccountType.CREDIT_CARD) throw ApiException.invalid("Solo se registran solos los gastos que se cobran a una tarjeta de crédito");
+            if (r.categoryId() == null || r.amount().signum() == 0 || r.needsReview()) throw ApiException.invalid("Para que se registre solo, elige la categoría y confirma el valor");
+        }
         if (r.endDate() != null && r.endDate().isBefore(r.startDate())) throw ApiException.invalid("La fecha final es anterior a la inicial");
         if (r.accountId() != null) {
             AccountRow a = accounts.get(m, r.accountId());
@@ -122,7 +140,7 @@ public class RecurringService {
         for (Item r : list(m)) if (r.active())
             for (LocalDate date : Recurrence.between(r.startDate(), r.endDate(), r.frequency(), today.minusDays(OVERDUE_DAYS), to))
                 if (!done.contains(new Done(r.id(), date)))
-                    result.add(new Due(r.id(), r.kind(), r.name(), r.amount(), date, date.isBefore(today), r.reminderDays(), r.categoryId(), r.accountId(), r.debtAccountId(), r.needsReview()));
+                    result.add(new Due(r.id(), r.kind(), r.name(), r.amount(), date, date.isBefore(today), r.reminderDays(), r.categoryId(), r.accountId(), r.debtAccountId(), r.needsReview(), r.autoSince() != null));
         result.sort(Comparator.comparing(Due::dueDate).thenComparing(Due::name));
         return result;
     }
@@ -131,15 +149,65 @@ public class RecurringService {
     @Transactional
     TxnService.Result confirm(Member m, UUID id, LocalDate due, Confirm c) {
         Item r = get(m, id);
+        var result = settle(m, r, due, c, null);
+        if (r.kind() == Kind.INCOME) return result;
+        // Aviso inmediato si lo pagado en el mes supera lo presupuestado para este compromiso.
+        LocalDate month = due.withDayOfMonth(1);
+        var over = db.sql("""
+                SELECT (SELECT coalesce(sum(t.amount),0) FROM recurring_occurrence o JOIN txn t ON t.id=o.txn_id WHERE o.recurring_id=b.recurring_id AND t.status='POSTED' AND o.due_date BETWEEN ? AND ?) - b.amount
+                FROM recurring_budget b WHERE b.recurring_id=? AND b.month=?""").params(month, month.plusMonths(1).minusDays(1), id, month).query(BigDecimal.class).optional().orElse(BigDecimal.ZERO);
+        if (over.signum() <= 0) return result;
+        var warnings = new ArrayList<>(result.warnings());
+        warnings.add("Pagaste " + Money.pesos(over) + " más de lo presupuestado para este mes");
+        return new TxnService.Result(result.id(), result.gmf(), warnings);
+    }
+
+    private TxnService.Result settle(Member m, Item r, LocalDate due, Confirm c, List<String> tags) {
         reserve(r, due, "DONE");
         UUID category = c.categoryId() != null ? c.categoryId() : r.categoryId(), debt = c.debtAccountId() != null ? c.debtAccountId() : r.debtAccountId();
         if (r.kind() == Kind.OBLIGATION && debt == null) throw ApiException.invalid("Elige la tarjeta o el crédito que estás pagando");
         var type = switch (r.kind()) { case INCOME -> TxnService.Type.INCOME; case EXPENSE -> TxnService.Type.EXPENSE; case OBLIGATION -> TxnService.Type.DEBT_PAYMENT; };
         var result = txns.create(m, new TxnService.Request(type, r.kind() == Kind.INCOME ? null : c.accountId(), r.kind() == Kind.INCOME ? c.accountId() : debt,
-                r.kind() == Kind.OBLIGATION ? null : category, c.amount(), c.interest(), c.insurance(), c.fees(), c.date(), c.date(), r.name(), null, null,
-                r.kind() == Kind.EXPENSE ? "FIXED" : null, 1, null, null, null), null, null);
-        db.sql("UPDATE recurring_occurrence SET txn_id=? WHERE recurring_id=? AND due_date=?").params(result.id(), id, due).update();
+                r.kind() == Kind.OBLIGATION ? null : category, c.amount(), c.interest(), c.insurance(), c.fees(), c.date(), c.date(), r.name(), null, tags,
+                r.kind() == Kind.EXPENSE ? "FIXED" : null, 1, null, null, null, c.lateInterest(), null), null, null);
+        db.sql("UPDATE recurring_occurrence SET txn_id=? WHERE recurring_id=? AND due_date=?").params(result.id(), r.id(), due).update();
         return result;
+    }
+
+    /** Al arrancar y cada hora: si el equipo estuvo apagado, se ponen al día los cobros de esas fechas. */
+    @EventListener(ApplicationReadyEvent.class)
+    @Scheduled(cron = "0 10 * * * *")
+    public void postAllDue() {
+        for (Member m : db.sql("""
+                SELECT m.household_id,m.user_id,m.role,u.time_zone FROM household_member m JOIN app_user u ON u.id=m.user_id
+                WHERE m.role<>'VIEWER' AND EXISTS (SELECT 1 FROM recurring r WHERE r.household_id=m.household_id AND r.owner_id=m.user_id AND r.active AND r.auto_since IS NOT NULL)""").query(Member.class).list())
+            postDue(m);
+    }
+
+    /** Registra los cobros automáticos de esta persona que ya llegaron, cada uno en su propia transacción. */
+    void postDue(Member m) {
+        for (Item r : list(m)) {
+            if (!r.active() || r.autoSince() == null || !r.ownerId().equals(m.userId())) continue;
+            try {
+                AccountRow card = accounts.get(m, r.accountId());
+                if (card.archived()) continue;
+                LocalDate from = r.autoSince().isBefore(card.openingDate()) ? card.openingDate() : r.autoSince();
+                var done = new HashSet<>(db.sql("SELECT due_date FROM recurring_occurrence WHERE recurring_id=?").param(r.id()).query(LocalDate.class).list());
+                for (LocalDate due : Recurrence.between(r.startDate(), r.endDate(), r.frequency(), from, m.today()))
+                    if (!done.contains(due))
+                        tx.executeWithoutResult(s -> settle(m, r, due, new Confirm(r.accountId(), null, null, r.amount(), due, null, null, null, null), List.of(AUTO_TAG)));
+            } catch (RuntimeException e) { log.warn("Un cobro automático no se registró y sigue pendiente ({}): {}", r.id(), e.getMessage()); }
+        }
+    }
+
+    public record Posted(UUID recurringId, LocalDate dueDate, String name, BigDecimal amount, String account) {}
+
+    /** Cobros que FLUIA registró sola en la última semana, para avisarlos. */
+    public List<Posted> recentlyPosted(Member m) {
+        return db.sql("""
+                SELECT o.recurring_id,o.due_date,t.description name,t.amount,a.name account FROM recurring_occurrence o JOIN recurring r ON r.id=o.recurring_id JOIN txn t ON t.id=o.txn_id JOIN account a ON a.id=t.from_account_id
+                WHERE r.household_id=:h AND (NOT r.is_private OR r.owner_id=:uid) AND (NOT a.is_private OR a.owner_id=:uid) AND t.status='POSTED' AND :tag=ANY(t.tags) AND t.created_at>now()-interval '7 days'""")
+                .param("h", m.householdId()).param("uid", m.userId()).param("tag", AUTO_TAG).query(Posted.class).list();
     }
 
     @Transactional

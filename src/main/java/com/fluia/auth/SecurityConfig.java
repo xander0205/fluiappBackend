@@ -23,6 +23,8 @@ class SecurityConfig {
                 .sessionManagement(s -> s.sessionCreationPolicy(SessionCreationPolicy.STATELESS))
                 .addFilterBefore(new SessionFilter(auth), UsernamePasswordAuthenticationFilter.class)
                 .authorizeHttpRequests(a -> {
+                    // Un error interno conserva su código: como 401, la aplicación cerraría la sesión.
+                    a.dispatcherTypeMatchers(jakarta.servlet.DispatcherType.ERROR).permitAll();
                     a.requestMatchers("/api/auth/csrf", "/api/auth/register", "/api/auth/login", "/api/auth/logout",
                             "/api/auth/forgot", "/api/auth/reset", "/actuator/health/**").permitAll();
                     if (props.apiDocs()) a.requestMatchers("/v3/api-docs/**", "/swagger-ui/**", "/swagger-ui.html").permitAll();

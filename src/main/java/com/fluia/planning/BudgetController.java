@@ -61,7 +61,7 @@ class BudgetController {
 
 @Service
 class BudgetService {
-    record Raw(UUID id, UUID categoryId, String category, UUID userId, String userName, BigDecimal amount, BigDecimal spent, BigDecimal previous, BigDecimal average) {}
+    record Raw(UUID id, UUID categoryId, UUID parentId, String category, UUID userId, String userName, BigDecimal amount, BigDecimal spent, BigDecimal previous, BigDecimal average) {}
     record Row(UUID id, UUID categoryId, String category, UUID userId, String userName, BigDecimal amount, BigDecimal spent, BigDecimal remaining, BigDecimal percent,
                BigDecimal previousSpent, BigDecimal averageSpent, String status, String advice) {}
     record Month(YearMonth month, BigDecimal budgeted, BigDecimal spent, BigDecimal remaining, BigDecimal unbudgeted, List<Row> rows) {}
@@ -85,7 +85,7 @@ class BudgetService {
                   JOIN account a ON a.id=r.account_id LEFT JOIN category c ON c.id=r.category_id
                   WHERE r.household_id=:h AND r.kind='EXPENSE' AND (NOT a.is_private OR a.owner_id=:uid) AND r.effective_date>=CAST(:s AS date) - interval '3 months' AND r.effective_date<CAST(:s AS date) + interval '1 month') """;
         List<Raw> raw = db.sql(visible + """
-                SELECT b.id,b.category_id,c.name category,b.user_id,u.full_name user_name,b.amount,x.spent,x.previous,x.average FROM budget b
+                SELECT b.id,b.category_id,c.parent_id,c.name category,b.user_id,u.full_name user_name,b.amount,x.spent,x.previous,x.average FROM budget b
                 JOIN category c ON c.id=b.category_id LEFT JOIN app_user u ON u.id=b.user_id
                 CROSS JOIN LATERAL (SELECT coalesce(sum(r.amount) FILTER (WHERE r.effective_date>=:s),0) spent,
                     coalesce(sum(r.amount) FILTER (WHERE r.effective_date<:s AND r.effective_date>=CAST(:s AS date) - interval '1 month'),0) previous,
@@ -99,9 +99,10 @@ class BudgetService {
                   WHERE b.household_id=:h AND b.month=:s AND (b.category_id=r.category_id OR b.category_id=r.root) AND (b.user_id IS NULL OR b.user_id=r.responsible_id))""")
                 .param("h", m.householdId()).param("uid", m.userId()).param("s", start).query(BigDecimal.class).single();
         List<Row> rows = raw.stream().map(BudgetService::row).toList();
-        // El total usa los presupuestos del hogar; los individuales son un detalle de ellos cuando existen ambos.
-        BigDecimal budgeted = rows.stream().filter(r -> r.userId() == null || rows.stream().noneMatch(o -> o.userId() == null && o.categoryId().equals(r.categoryId())))
-                .map(Row::amount).reduce(Money.ZERO, BigDecimal::add);
+        // El total no repite: el presupuesto del hogar incluye los individuales, y el de un grupo incluye sus subcategorías.
+        var household = raw.stream().filter(r -> r.userId() == null).map(Raw::categoryId).collect(java.util.stream.Collectors.toSet());
+        BigDecimal budgeted = raw.stream().filter(r -> (r.userId() == null || !household.contains(r.categoryId())) && (r.parentId() == null || !household.contains(r.parentId())))
+                .map(Raw::amount).reduce(Money.ZERO, BigDecimal::add);
         return new Month(month, budgeted, spentAll, budgeted.subtract(spentAll), unbudgeted, rows);
     }
 

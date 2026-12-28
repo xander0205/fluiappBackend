@@ -46,7 +46,7 @@ class ImportService {
     record Mapping(@Min(0) int sheet, @Min(0) int headerRow, @NotNull @Min(0) Integer date, @NotNull @Min(0) Integer description, @Min(0) Integer amount, @Min(0) Integer debit,
                    @Min(0) Integer credit, boolean invert, UUID accountId) {}
     record TableRow(int row, LocalDate date, String description, BigDecimal amount, String kind, UUID categoryId, boolean include, boolean duplicate, String error, List<String> warnings, String hash) {}
-    record Preview(UUID id, String fileName, String layout, List<String> notices, BudgetLayout.Parsed budget, List<String> sheetNames, List<String> columns, List<List<String>> sample, Mapping mapping, List<TableRow> rows) {}
+    record Preview(UUID id, String fileName, String layout, List<String> notices, BudgetLayout.Parsed budget, List<String> sheetNames, List<String> columns, List<List<String>> sample, Mapping mapping, List<TableRow> rows, List<TemplateImport.Row> items) {}
 
     record BudgetItem(@NotBlank String key, boolean include, @NotNull BudgetLayout.Target target, @NotBlank @Size(max = 120) String name, @PositiveOrZero @Digits(integer = 15, fraction = 2) BigDecimal amount,
                       @PositiveOrZero @Digits(integer = 15, fraction = 2) BigDecimal used, @PositiveOrZero @Digits(integer = 15, fraction = 2) BigDecimal total, UUID categoryId, String linkKey,
@@ -54,7 +54,10 @@ class ImportService {
     record BudgetConfirm(@NotNull YearMonth month, UUID accountId, boolean createBudget, @NotNull @Size(max = 1000) List<@Valid BudgetItem> items) {}
     record RowChoice(int row, boolean include, UUID categoryId) {}
     record TableConfirm(@NotNull @Valid Mapping mapping, @NotNull @Size(max = 10000) List<@Valid RowChoice> rows) {}
-    record Result(int recurring, int cards, int transactions, int budgets, int skipped, List<String> notes) {}
+    record TemplateConfirm(@NotNull @Size(min = 1, max = TemplateImport.MAX_ROWS) List<@NotBlank String> rows) {}
+    record Result(int recurring, int cards, int transactions, int budgets, int skipped, List<String> notes, int accounts, int loans, int assets, int categories) {
+        Result(int recurring, int cards, int transactions, int budgets, int skipped, List<String> notes) { this(recurring, cards, transactions, budgets, skipped, notes, 0, 0, 0, 0); }
+    }
 
     private record Batch(UUID id, String fileName, String layout, String status, String content) {}
 
@@ -68,19 +71,21 @@ class ImportService {
     private final RecurringService recurring;
     private final TxnService txns;
     private final Audit audit;
+    private final TemplateImport templates;
 
-    ImportService(JdbcClient db, ObjectMapper json, AccountRepository accounts, AccountService accountService, RecurringService recurring, TxnService txns, Audit audit) {
+    ImportService(JdbcClient db, ObjectMapper json, AccountRepository accounts, AccountService accountService, RecurringService recurring, TxnService txns, Audit audit, TemplateImport templates) {
+        this.templates = templates;
         this.db = db; this.json = json; this.accounts = accounts; this.accountService = accountService; this.recurring = recurring; this.txns = txns; this.audit = audit;
     }
 
     Preview upload(Member m, String fileName, byte[] bytes) {
         List<SheetReader.Sheet> sheets = SheetReader.read(bytes);
         if (fileName != null && fileName.toLowerCase(java.util.Locale.ROOT).endsWith(".xlsx") && bytes[0] != 'P') throw ApiException.invalid("El archivo dice ser .xlsx, pero no es un Excel. Vuelve a guardarlo desde tu programa de hojas de cálculo.");
-        boolean budget = BudgetLayout.matches(sheets);
-        Content content = budget ? new Content(List.of(), markExisting(m, BudgetLayout.parse(sheets)), null) : new Content(sheets, null, guess(sheets));
+        boolean template = TemplateImport.matches(sheets), budget = !template && BudgetLayout.matches(sheets);
+        Content content = template ? new Content(sheets, null, null) : budget ? new Content(List.of(), markExisting(m, BudgetLayout.parse(sheets)), null) : new Content(sheets, null, guess(sheets));
         String name = fileName == null ? "archivo" : fileName.replaceAll("[\\\\/\\p{Cntrl}]", "_");
         UUID id = db.sql("INSERT INTO import_batch (household_id,created_by,file_name,file_sha256,layout,content) VALUES (?,?,?,?,?,?::jsonb) RETURNING id")
-                .params(m.householdId(), m.userId(), name.length() > 120 ? name.substring(0, 120) : name, sha(bytes), budget ? "BUDGET" : "TABLE", json.writeValueAsString(content)).query(UUID.class).single();
+                .params(m.householdId(), m.userId(), name.length() > 120 ? name.substring(0, 120) : name, sha(bytes), template ? "TEMPLATE" : budget ? "BUDGET" : "TABLE", json.writeValueAsString(content)).query(UUID.class).single();
         return preview(m, id, null);
     }
 
@@ -90,7 +95,11 @@ class ImportService {
         List<String> notices = new ArrayList<>();
         if (db.sql("SELECT count(*) FROM import_batch x JOIN import_batch y ON y.file_sha256=x.file_sha256 AND y.household_id=x.household_id WHERE x.id=? AND y.status='CONFIRMED'").param(id).query(Integer.class).single() > 0)
             notices.add("Este mismo archivo ya se importó antes en este hogar");
-        if (c.budget() != null) return new Preview(id, b.fileName(), b.layout(), notices, c.budget(), null, null, null, null, null);
+        if (c.budget() != null) return new Preview(id, b.fileName(), b.layout(), notices, c.budget(), null, null, null, null, null, null);
+        if (b.layout().equals("TEMPLATE")) {
+            var items = templates.review(m, c.sheets(), notices);
+            return new Preview(id, b.fileName(), b.layout(), notices, null, null, null, null, null, null, items);
+        }
         Mapping used = mapping != null ? mapping : c.mapping();
         int at = used == null ? 0 : used.sheet();
         if (at >= c.sheets().size()) throw ApiException.invalid("Esa hoja no existe");
@@ -101,7 +110,7 @@ class ImportService {
         int width = rows.stream().mapToInt(List::size).max().orElse(0);
         for (int i = 0; i < width; i++) columns.add(rows.isEmpty() || i >= rows.get(header).size() || rows.get(header).get(i).blank() ? "Columna " + (i + 1) : rows.get(header).get(i).text());
         var sample = rows.stream().limit(15).map(r -> r.stream().map(v -> v.text() == null ? "" : v.text()).toList()).toList();
-        return new Preview(id, b.fileName(), b.layout(), notices, null, c.sheets().stream().map(SheetReader.Sheet::name).toList(), columns, sample, used, used == null ? List.of() : table(m, rows, used));
+        return new Preview(id, b.fileName(), b.layout(), notices, null, c.sheets().stream().map(SheetReader.Sheet::name).toList(), columns, sample, used, used == null ? List.of() : table(m, rows, used), null);
     }
 
     private Batch batch(Member m, UUID id, boolean lock) {
@@ -145,7 +154,7 @@ class ImportService {
                 if (i.target() == BudgetLayout.Target.CARD) {
                     if (i.used() == null || i.total() == null) throw ApiException.invalid("Falta el valor usado o el cupo");
                     cards.put(i.key(), accountService.create(m, new AccountService.Request(i.name(), AccountType.CREDIT_CARD, null, i.used(), m.today(), false, false,
-                            new AccountService.Card(i.total(), i.cutDay(), i.day(), null, null, null), null)));
+                            new AccountService.Card(i.total(), i.cutDay(), i.day(), null, null, null, null), null)));
                     cardCount++;
                     continue;
                 }
@@ -154,7 +163,7 @@ class ImportService {
                 UUID link = i.linkKey() == null || kind != RecurringService.Kind.OBLIGATION ? null : cards.get(i.linkKey());
                 UUID category = kind == RecurringService.Kind.OBLIGATION ? null : i.categoryId();
                 recurring.create(m, new RecurringService.Request(kind, i.name(), i.amount(), category, r.accountId(), link, Recurrence.Frequency.MONTHLY, day(r.month(), i.day() == null ? 1 : i.day()), null, 3,
-                        i.needsReview() || i.day() == null, false, true));
+                        i.needsReview() || i.day() == null, false, true, null));
                 recurringCount++;
                 if (kind == RecurringService.Kind.EXPENSE && category != null) budget.merge(category, i.amount(), BigDecimal::add);
             } catch (ApiException e) { throw new ApiException(e.status(), origin.sheet() + ", fila " + origin.row() + " («" + i.name() + "»): " + e.getMessage()); }
@@ -273,6 +282,19 @@ class ImportService {
         return finish(m, id, new Result(0, 0, done, 0, rows.size() - done, List.of()));
     }
 
+    @Transactional
+    Result confirmTemplate(Member m, UUID id, TemplateConfirm r) {
+        Batch b = batch(m, id, true);
+        if (!b.layout().equals("TEMPLATE")) throw ApiException.invalid("Este archivo no es una plantilla de FLUIA");
+        var sheets = json.readValue(b.content(), Content.class).sheets();
+        List<String> notes = new ArrayList<>();
+        var n = templates.save(m, sheets, new java.util.HashSet<>(r.rows()), notes);
+        java.util.function.ToIntFunction<Template> of = t -> n.getOrDefault(t, 0);
+        if (of.applyAsInt(Template.RECURRING) > 0) notes.add("Para llevar los recurrentes al presupuesto, abre Presupuesto, elige Año y pulsa «Presupuestar mis recurrentes»");
+        return finish(m, id, new Result(of.applyAsInt(Template.RECURRING), of.applyAsInt(Template.CARDS), of.applyAsInt(Template.MOVEMENTS), of.applyAsInt(Template.BUDGET), 0, notes,
+                of.applyAsInt(Template.ACCOUNTS), of.applyAsInt(Template.LOANS), of.applyAsInt(Template.ASSETS), of.applyAsInt(Template.CATEGORIES)));
+    }
+
     private Result finish(Member m, UUID id, Result result) {
         db.sql("UPDATE import_batch SET status='CONFIRMED',confirmed_at=now(),content='{}',result=?::jsonb WHERE id=?").params(json.writeValueAsString(result), id).update();
         audit.log(m, "IMPORT_CONFIRMED", "import", id);
@@ -284,7 +306,7 @@ class ImportService {
     @Scheduled(cron = "0 40 3 * * *")
     void purge() { db.sql("UPDATE import_batch SET status='CANCELLED',content='{}' WHERE status='PREVIEW' AND created_at < now() - interval '1 day'").update(); }
 
-    private static String sha(byte[] bytes) {
+    static String sha(byte[] bytes) {
         try { return HexFormat.of().formatHex(MessageDigest.getInstance("SHA-256").digest(bytes)); }
         catch (java.security.NoSuchAlgorithmException e) { throw new IllegalStateException(e); }
     }

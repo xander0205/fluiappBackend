@@ -82,7 +82,8 @@ class SecurityIT extends ApiTest {
         ok(ana.txn("EXPENSE", secret, null, "LEISURE", "700"));
         ok(ana.txn("TRANSFER", secret, shared, null, "100"));
         assertThat(luis.get("/accounts").text()).contains("Común").doesNotContain("Secreta");
-        assertThat(luis.get("/transactions").text()).contains("Cuenta privada").doesNotContain("Secreta").doesNotContain("700");
+        assertThat(luis.get("/transactions").body().get("items")).as("solo ve el traslado a la cuenta común").hasSize(1);
+        assertThat(luis.get("/transactions").text()).contains("Cuenta privada").doesNotContain("Secreta").doesNotContain("\"amount\":700");
         assertThat(luis.month().at("/current/expense").decimalValue()).isEqualByComparingTo("0");
         assertThat(ana.month().at("/current/expense").decimalValue()).isEqualByComparingTo("700");
         assertThat(luis.txn("EXPENSE", secret, null, "FOOD", "1").status()).isEqualTo(404);

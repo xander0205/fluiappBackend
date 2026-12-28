@@ -46,7 +46,14 @@ public class TxnService {
                           @NotNull LocalDate date, LocalDate effectiveDate, @NotBlank @Size(max = 200) String description,
                           @Size(max = 1000) String notes, @Size(max = 10) List<@NotBlank @Size(max = 30) String> tags,
                           @Pattern(regexp = "FIXED|VARIABLE|OCCASIONAL") String nature, @Min(1) @Max(60) Integer installments,
-                          UUID responsibleId, Boolean applyGmf, @Size(max = 20) List<@Valid Share> shares) {}
+                          UUID responsibleId, Boolean applyGmf, @Size(max = 20) List<@Valid Share> shares,
+                          @PositiveOrZero @Digits(integer = 15, fraction = 2) BigDecimal lateInterest, Boolean extraPayment) {
+        /** interest es el interés total; lateInterest, la parte que fue de mora. extraPayment: abono a capital que no es una cuota. */
+        public Request(Type type, UUID from, UUID to, UUID category, BigDecimal amount, BigDecimal interest, BigDecimal insurance, BigDecimal fees, LocalDate date, LocalDate effective, String description,
+                       String notes, List<String> tags, String nature, Integer installments, UUID responsible, Boolean applyGmf, List<Share> shares) {
+            this(type, from, to, category, amount, interest, insurance, fees, date, effective, description, notes, tags, nature, installments, responsible, applyGmf, shares, null, null);
+        }
+    }
 
     public record Result(UUID id, BigDecimal gmf, List<String> warnings) {}
 
@@ -94,6 +101,8 @@ public class TxnService {
         Existing old = lockTxn(m, id);
         accounts.lock(m, Stream.of(old.fromAccountId(), old.toAccountId()).filter(Objects::nonNull).toList());
         markVoid(old);
+        // Un cobro automático anulado queda omitido; si no, se registraría de nuevo.
+        db.sql("UPDATE recurring_occurrence o SET status='SKIPPED',txn_id=NULL FROM recurring r WHERE r.id=o.recurring_id AND r.auto_since IS NOT NULL AND o.txn_id=?").param(id).update();
         db.sql("DELETE FROM recurring_occurrence WHERE txn_id=?").param(id).update(); // el vencimiento vuelve a quedar pendiente
         requireSolvent(m, old.toAccountId(), null);
         audit.log(m, "TXN_VOIDED", "txn", id);
@@ -156,6 +165,11 @@ public class TxnService {
     private static void checkShape(Request r, AccountRow from, AccountRow to, BigDecimal charges) {
         if (from != null && to != null && from.id().equals(to.id())) throw ApiException.invalid("Elige dos cuentas distintas");
         if (r.type() != Type.DEBT_PAYMENT && charges.signum() > 0) throw ApiException.invalid("Intereses, seguros y cargos solo van en pagos de deuda");
+        if (orZero(r.lateInterest()).compareTo(orZero(r.interest())) > 0) throw ApiException.invalid("El interés de mora no puede superar el interés total");
+        if (Boolean.TRUE.equals(r.extraPayment())) {
+            if (r.type() != Type.DEBT_PAYMENT || to == null || to.type() != AccountType.LOAN) throw ApiException.invalid("Un abono extra se hace a un crédito");
+            if (charges.signum() > 0) throw ApiException.invalid("Un abono extra va completo a capital, sin intereses ni seguros");
+        }
         if (charges.compareTo(r.amount()) > 0) throw ApiException.invalid("Intereses, seguros y cargos superan el valor pagado");
         String problem = switch (r.type()) {
             case INCOME -> from != null || to == null ? "Un ingreso necesita solo la cuenta que lo recibe"
@@ -187,12 +201,12 @@ public class TxnService {
     private UUID insert(Member m, Request r, LocalDate effective, BigDecimal interest, BigDecimal insurance, BigDecimal fees, int installments,
                         UUID responsible, UUID parent, String idempotencyKey, String importHash) {
         return db.sql("""
-                INSERT INTO txn (household_id,type,from_account_id,to_account_id,category_id,amount,interest,insurance,fees,txn_date,effective_date,
+                INSERT INTO txn (household_id,type,from_account_id,to_account_id,category_id,amount,interest,late_interest,extra_payment,insurance,fees,txn_date,effective_date,
                   description,notes,tags,nature,installments,responsible_id,parent_id,idempotency_key,import_hash,created_by)
-                VALUES (:h,:type,:from,:to,:cat,:amount,:interest,:insurance,:fees,:date,:effective,:description,:notes,
+                VALUES (:h,:type,:from,:to,:cat,:amount,:interest,:late,:extra,:insurance,:fees,:date,:effective,:description,:notes,
                   string_to_array(:tags,','),:nature,:installments,:responsible,:parent,:idem,:hash,:by) RETURNING id""")
                 .param("h", m.householdId()).param("type", r.type().name()).param("from", r.fromAccountId(), java.sql.Types.OTHER).param("to", r.toAccountId(), java.sql.Types.OTHER)
-                .param("cat", r.categoryId(), java.sql.Types.OTHER).param("amount", r.amount()).param("interest", interest).param("insurance", insurance).param("fees", fees)
+                .param("cat", r.categoryId(), java.sql.Types.OTHER).param("amount", r.amount()).param("interest", interest).param("late", orZero(r.lateInterest())).param("extra", Boolean.TRUE.equals(r.extraPayment())).param("insurance", insurance).param("fees", fees)
                 .param("date", r.date()).param("effective", effective).param("description", r.description().trim()).param("notes", r.notes(), java.sql.Types.VARCHAR)
                 .param("tags", r.tags() == null ? "" : String.join(",", r.tags().stream().map(t -> t.replace(",", " ").trim()).toList()))
                 .param("nature", r.nature(), java.sql.Types.VARCHAR).param("installments", installments).param("responsible", responsible)

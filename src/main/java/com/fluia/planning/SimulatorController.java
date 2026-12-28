@@ -41,7 +41,7 @@ class SimulatorController {
     record Extra(@Min(1) @Max(600) int month, @NotNull @Positive @Digits(integer = 15, fraction = 2) BigDecimal amount) {}
     record Prepayment(@NotNull @Positive @Digits(integer = 15, fraction = 2) BigDecimal balance, @NotNull @Valid Rate rate, @Min(1) @Max(600) int months,
                       @Positive @Digits(integer = 15, fraction = 2) BigDecimal installment, @PositiveOrZero @Digits(integer = 15, fraction = 2) BigDecimal insurance,
-                      @Size(max = 600) List<@Valid Extra> extras, @PositiveOrZero @Digits(integer = 15, fraction = 2) BigDecimal monthlyExtra) {}
+                      @Size(max = 600) List<@Valid Extra> extras, @PositiveOrZero @Digits(integer = 15, fraction = 2) BigDecimal monthlyExtra, Rates.DayCount dayCount, @Min(1) @Max(31) Integer paymentDay) {}
     record Scenario(BigDecimal installment, int months, BigDecimal totalInterest, BigDecimal totalPaid, LocalDate endDate, BigDecimal interestSaved, int monthsSaved) {}
     record PrepaymentResult(BigDecimal monthlyRatePercent, Scenario base, Scenario reduceTerm, Scenario reduceInstallment, List<Amortization.Row> baseRows,
                             List<Amortization.Row> termRows, List<Amortization.Row> installmentRows) {}
@@ -67,7 +67,8 @@ class SimulatorController {
 
     @PostMapping("/simulators/prepayment") PrepaymentResult prepayment(@Valid @RequestBody Prepayment r) {
         BigDecimal rate = r.rate().monthly(), insurance = Money.orZero(r.insurance());
-        LocalDate first = LocalDate.now().plusMonths(1);
+        LocalDate next = LocalDate.now().plusMonths(1);
+        var first = new Amortization.Calendar(next, r.paymentDay() == null ? next.getDayOfMonth() : r.paymentDay(), r.dayCount() == null ? Rates.DayCount.MONTH : r.dayCount());
         Map<Integer, BigDecimal> extras = new HashMap<>();
         if (r.monthlyExtra() != null && r.monthlyExtra().signum() > 0) for (int n = 1; n <= r.months(); n++) extras.put(n, r.monthlyExtra());
         if (r.extras() != null) r.extras().forEach(e -> extras.merge(e.month(), e.amount(), BigDecimal::add));

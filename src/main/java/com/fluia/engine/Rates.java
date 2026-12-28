@@ -8,6 +8,9 @@ public final class Rates {
     /** EA: efectiva anual. NMV: nominal anual mes vencido. MV: mes vencida. */
     public enum Type { EA, NMV, MV }
 
+    /** Cómo se cuenta el tiempo del interés: meses iguales, o días reales sobre un año de 360 o 365 días. */
+    public enum DayCount { MONTH, DAYS_360, DAYS_365 }
+
     private static final BigDecimal TWELVE = BigDecimal.valueOf(12);
 
     private Rates() {}
@@ -19,6 +22,15 @@ public final class Rates {
             case MV -> fraction;
             case NMV -> fraction.divide(TWELVE, Money.MC);
             case EA -> root12(BigDecimal.ONE.add(fraction)).subtract(BigDecimal.ONE, Money.MC);
+        };
+    }
+
+    /** Tasa de un período de esos días a partir de la tasa mensual. */
+    public static BigDecimal period(BigDecimal monthly, DayCount basis, BigDecimal days) {
+        return switch (basis) {
+            case MONTH -> monthly;
+            case DAYS_360 -> monthly.multiply(days, Money.MC).divide(BigDecimal.valueOf(30), Money.MC);
+            case DAYS_365 -> monthly.multiply(TWELVE, Money.MC).multiply(days, Money.MC).divide(BigDecimal.valueOf(365), Money.MC);
         };
     }
 

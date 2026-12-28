@@ -28,8 +28,17 @@ class RecurringController {
     RecurringController(Access access, RecurringService service) { this.access = access; this.service = service; }
 
     @GetMapping List<RecurringService.Item> list(@PathVariable UUID hid) { return service.list(access.view(hid)); }
-    @PostMapping @ResponseStatus(HttpStatus.CREATED) UUID create(@PathVariable UUID hid, @Valid @RequestBody RecurringService.Request r) { return service.create(access.edit(hid), r); }
-    @PutMapping("/{id}") void update(@PathVariable UUID hid, @PathVariable UUID id, @Valid @RequestBody RecurringService.Request r) { service.update(access.edit(hid), id, r); }
+    @PostMapping @ResponseStatus(HttpStatus.CREATED) UUID create(@PathVariable UUID hid, @Valid @RequestBody RecurringService.Request r) {
+        Member m = access.edit(hid);
+        UUID id = service.create(m, r);
+        service.postDue(m); // si se cobra hoy, queda registrado de una vez
+        return id;
+    }
+    @PutMapping("/{id}") void update(@PathVariable UUID hid, @PathVariable UUID id, @Valid @RequestBody RecurringService.Request r) {
+        Member m = access.edit(hid);
+        service.update(m, id, r);
+        service.postDue(m);
+    }
     @DeleteMapping("/{id}") void remove(@PathVariable UUID hid, @PathVariable UUID id) { service.remove(access.edit(hid), id); }
 
     @GetMapping("/due") List<RecurringService.Due> due(@PathVariable UUID hid, @RequestParam(defaultValue = "45") int days) {

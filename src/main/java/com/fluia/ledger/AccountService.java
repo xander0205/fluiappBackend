@@ -32,13 +32,26 @@ public class AccountService {
     public record Card(@NotNull @PositiveOrZero @Digits(integer = 15, fraction = 2) BigDecimal creditLimit, @Min(1) @Max(31) Integer cutDay,
                        @Min(1) @Max(31) Integer dueDay, @PositiveOrZero @DecimalMax("200") BigDecimal annualRate,
                        @PositiveOrZero @Digits(integer = 15, fraction = 2) BigDecimal monthlyFee,
-                       @PositiveOrZero @Digits(integer = 15, fraction = 2) BigDecimal plannedPayment) {}
+                       @PositiveOrZero @Digits(integer = 15, fraction = 2) BigDecimal plannedPayment,
+                       @Valid CardStatements.Request statement) {}
 
-    public record Loan(@NotNull @Pattern(regexp = "PERSONAL|MORTGAGE|VEHICLE|EDUCATION|REVOLVING|INFORMAL|OTHER") String loanType,
+    public record Loan(@NotBlank @Size(max = 36) String loanType,
                        @NotNull @PositiveOrZero @DecimalMax("200") BigDecimal rate, @NotNull Rates.Type rateType,
-                       @NotNull @Min(1) @Max(600) Integer remainingInstallments, @Positive @Digits(integer = 15, fraction = 2) BigDecimal installment,
+                       @Min(1) @Max(600) Integer remainingInstallments, @Positive @Digits(integer = 15, fraction = 2) BigDecimal installment,
                        @PositiveOrZero @Digits(integer = 15, fraction = 2) BigDecimal insurance, @NotNull @Min(1) @Max(31) Integer paymentDay,
-                       @Positive @Digits(integer = 15, fraction = 2) BigDecimal originalAmount, LocalDate startDate) {}
+                       @Positive @Digits(integer = 15, fraction = 2) BigDecimal originalAmount, LocalDate startDate, @Min(1) @Max(600) Integer agreedInstallments,
+                       @Pattern(regexp = "[0-9]{0,4}", message = "Escribe solo los últimos 4 dígitos del crédito") String lastDigits,
+                       @Pattern(regexp = "FIXED|VARIABLE") String rateBehavior, Rates.DayCount dayCount,
+                       UUID payFromAccountId, Boolean schedulePayment) {}
+
+    public record LoanCreated(Member member, UUID id, UUID payFrom) {}
+    public record LoanUpdated(Member member, AccountRow before) {}
+
+    /** Un pago del extracto, para saber cómo cobra el banco. balance: capital después del pago. */
+    public record PaymentSample(@NotNull @PositiveOrZero @Digits(integer = 15, fraction = 2) BigDecimal balance, @NotNull @PositiveOrZero @Digits(integer = 15, fraction = 2) BigDecimal principal,
+                                @NotNull @Positive @Digits(integer = 15, fraction = 2) BigDecimal interest, @NotNull @PositiveOrZero @DecimalMax("200") BigDecimal rate, @NotNull Rates.Type rateType,
+                                @NotNull LocalDate paidOn, @NotNull @Min(1) @Max(31) Integer paymentDay) {}
+    public record SampleResult(BigDecimal installment, List<Rates.DayCount> matches) {}
 
     /** openingAmount: en cuentas es el saldo; en tarjetas y créditos, lo que se debe. */
     public record Request(@NotBlank @Size(max = 80) String name, @NotNull AccountType type, @Size(max = 80) String institution,
@@ -46,11 +59,13 @@ public class AccountService {
                           boolean isPrivate, boolean gmfApplies, @Valid Card card, @Valid Loan loan) {}
 
     public record CardView(BigDecimal creditLimit, BigDecimal used, BigDecimal available, BigDecimal utilization, Integer cutDay, Integer dueDay,
-                           BigDecimal annualRate, BigDecimal monthlyFee, BigDecimal plannedPayment, LocalDate nextCut, LocalDate nextDue) {}
+                           BigDecimal annualRate, BigDecimal monthlyFee, BigDecimal plannedPayment, LocalDate nextCut, LocalDate nextDue, BigDecimal statementPending,
+                           boolean statementOpen, LocalDate missingCut) {}
 
     public record LoanView(String loanType, BigDecimal rate, Rates.Type rateType, BigDecimal effectiveAnnualRate, int installmentsLeft,
                            Integer declaredInstallments, BigDecimal installment, BigDecimal declaredInstallment, BigDecimal insurance, Integer paymentDay,
-                           BigDecimal originalAmount, LocalDate startDate, LocalDate nextDue, LocalDate endDate, BigDecimal pendingInterest, String problem) {}
+                           BigDecimal originalAmount, LocalDate startDate, LocalDate nextDue, LocalDate endDate, BigDecimal pendingInterest, String problem,
+                           String loanTypeName, Integer agreedInstallments, String lastDigits, String rateBehavior, Rates.DayCount dayCount, Integer projectedInstallments) {}
 
     public record View(UUID id, String name, AccountType type, String institution, String currency, BigDecimal openingAmount, LocalDate openingDate,
                        boolean isPrivate, boolean gmfApplies, boolean archived, UUID ownerId, String ownerName, BigDecimal balance,
@@ -58,9 +73,11 @@ public class AccountService {
 
     private final JdbcClient db;
     private final AccountRepository accounts;
+    private final CardStatements statements;
     private final Audit audit;
+    private final org.springframework.context.ApplicationEventPublisher events;
 
-    AccountService(JdbcClient db, AccountRepository accounts, Audit audit) { this.db = db; this.accounts = accounts; this.audit = audit; }
+    AccountService(JdbcClient db, AccountRepository accounts, CardStatements statements, Audit audit, org.springframework.context.ApplicationEventPublisher events) { this.events = events; this.db = db; this.accounts = accounts; this.statements = statements; this.audit = audit; }
 
     @Transactional
     public UUID create(Member m, Request r) {
@@ -74,8 +91,10 @@ public class AccountService {
                 SELECT ?,u.id,?,?,?,u.currency,?,?,?,? FROM app_user u WHERE u.id=? RETURNING id""")
                 .params(m.householdId(), r.name().trim(), r.type().name(), blank(r.institution()), signed(r), r.openingDate(), r.isPrivate(), r.gmfApplies(), m.userId())
                 .query(UUID.class).single();
-        saveDetails(id, r);
+        saveDetails(m, id, r);
+        saveStatement(m, id, r);
         audit.log(m, "ACCOUNT_CREATED", "account", id);
+        if (r.loan() != null && Boolean.TRUE.equals(r.loan().schedulePayment())) events.publishEvent(new LoanCreated(m, id, r.loan().payFromAccountId()));
         return id;
     }
 
@@ -91,8 +110,10 @@ public class AccountService {
             throw ApiException.invalid("Ya hay movimientos anteriores a esa fecha de saldo inicial");
         db.sql("UPDATE account SET name=?,institution=?,opening_balance=?,opening_date=?,is_private=?,gmf_applies=?,version=version+1 WHERE id=?")
                 .params(r.name().trim(), blank(r.institution()), signed(r), r.openingDate(), r.isPrivate(), r.gmfApplies(), id).update();
-        saveDetails(id, r);
+        saveDetails(m, id, r);
+        saveStatement(m, id, r);
         audit.log(m, "ACCOUNT_UPDATED", "account", id);
+        if (r.loan() != null) events.publishEvent(new LoanUpdated(m, current));
     }
 
     @Transactional
@@ -117,19 +138,46 @@ public class AccountService {
         if (r.type() == AccountType.LOAN && r.loan() == null) throw ApiException.invalid("Faltan los datos del crédito");
         if (r.type() != AccountType.CREDIT_CARD && r.card() != null || r.type() != AccountType.LOAN && r.loan() != null) throw ApiException.invalid("Los datos no corresponden al tipo de cuenta");
         if (r.type().debt() && r.gmfApplies()) throw ApiException.invalid("El 4x1000 solo se configura en cuentas de dinero");
-        if (r.type() == AccountType.LOAN && r.loan().installment() != null && r.openingAmount().signum() > 0)
-            schedulePlan(r.openingAmount(), Rates.monthly(r.loan().rate(), r.loan().rateType()), r.loan().remainingInstallments(), r.loan().installment(), Money.ZERO, m.today());
+        if (r.type() == AccountType.LOAN && r.loan().startDate() != null && r.loan().startDate().isAfter(r.openingDate())) throw ApiException.invalid("La fecha de desembolso no puede ser posterior a la del saldo");
+        if (r.type() == AccountType.LOAN) installments(m, r);
     }
 
-    private static Amortization.Plan schedulePlan(BigDecimal debt, BigDecimal rate, int left, BigDecimal installment, BigDecimal insurance, LocalDate first) {
-        return Amortization.plan(debt, rate, left, installment, insurance, first, Map.of(), Amortization.Extra.REDUCE_TERM);
+    /** Cuotas que faltan: las que escribió la persona o las que resultan de su cuota. También valida que la cuota alcance. */
+    private static int installments(Member m, Request r) {
+        Loan l = r.loan();
+        if (l.installment() == null && l.remainingInstallments() == null) throw ApiException.invalid("Escribe la cuota mensual o las cuotas que faltan");
+        if (l.installment() == null || r.openingAmount().signum() == 0) return l.remainingInstallments() == null ? 1 : l.remainingInstallments();
+        int months = schedulePlan(r.openingAmount(), Rates.monthly(l.rate(), l.rateType()), 1, l.installment(), Money.ZERO,
+                new Amortization.Calendar(CardPurchase.nextDay(m.today(), l.paymentDay()), l.paymentDay(), basis(l.dayCount()))).months();
+        if (l.remainingInstallments() != null) return l.remainingInstallments();
+        if (months > 600) throw ApiException.invalid("Con esa cuota tardarías más de 50 años. Revisa la cuota y la tasa");
+        return months;
+    }
+
+    private static Amortization.Plan schedulePlan(BigDecimal debt, BigDecimal rate, int left, BigDecimal installment, BigDecimal insurance, Amortization.Calendar calendar) {
+        return Amortization.plan(debt, rate, left, installment, insurance, calendar, Map.of(), Amortization.Extra.REDUCE_TERM);
+    }
+
+    private static Rates.DayCount basis(Rates.DayCount v) { return v == null ? Rates.DayCount.MONTH : v; }
+
+    public static SampleResult explain(PaymentSample s) {
+        return new SampleResult(s.principal().add(s.interest()), Amortization.explain(s.balance().add(s.principal()), s.interest(), Rates.monthly(s.rate(), s.rateType()), s.paidOn(), s.paymentDay()));
     }
 
     private static BigDecimal signed(Request r) { return r.type().debt() ? r.openingAmount().negate() : r.openingAmount(); }
 
     private static String blank(String s) { return s == null || s.isBlank() ? null : s.trim(); }
 
-    private void saveDetails(UUID id, Request r) {
+    private void saveStatement(Member m, UUID id, Request r) { if (r.card() != null && r.card().statement() != null) statements.save(m, id, r.card().statement()); }
+
+    /** Tipo de la lista inicial, o uno propio de este hogar. */
+    private UUID ownLoanType(Member m, String key) {
+        if (db.sql("SELECT EXISTS (SELECT 1 FROM loan_type_catalog WHERE code=?)").param(key).query(Boolean.class).single()) return null;
+        return db.sql("SELECT id FROM loan_type WHERE id::text=? AND household_id=? AND catalog_code IS NULL FOR KEY SHARE").params(key, m.householdId()).query(UUID.class).optional()
+                .orElseThrow(() -> ApiException.invalid("Elige un tipo de crédito de la lista"));
+    }
+
+    private void saveDetails(Member m, UUID id, Request r) {
         if (r.card() != null) {
             Card c = r.card();
             db.sql("""
@@ -140,12 +188,16 @@ public class AccountService {
         }
         if (r.loan() != null) {
             Loan l = r.loan();
+            UUID own = ownLoanType(m, l.loanType());
             db.sql("""
-                    INSERT INTO loan_detail (account_id,loan_type,rate,rate_type,remaining_installments,installment,insurance,payment_day,original_amount,start_date)
-                    VALUES (?,?,?,?,?,?,?,?,?,?) ON CONFLICT (account_id) DO UPDATE SET loan_type=excluded.loan_type,rate=excluded.rate,rate_type=excluded.rate_type,
+                    INSERT INTO loan_detail (account_id,loan_type,rate,rate_type,remaining_installments,installment,insurance,payment_day,original_amount,start_date,
+                      loan_type_id,agreed_installments,last_digits,rate_behavior,day_count)
+                    VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?) ON CONFLICT (account_id) DO UPDATE SET loan_type=excluded.loan_type,rate=excluded.rate,rate_type=excluded.rate_type,
                       remaining_installments=excluded.remaining_installments,installment=excluded.installment,insurance=excluded.insurance,
-                      payment_day=excluded.payment_day,original_amount=excluded.original_amount,start_date=excluded.start_date""")
-                    .params(id, l.loanType(), l.rate(), l.rateType().name(), l.remainingInstallments(), l.installment(), Money.orZero(l.insurance()), l.paymentDay(), l.originalAmount(), l.startDate()).update();
+                      payment_day=excluded.payment_day,original_amount=excluded.original_amount,start_date=excluded.start_date,
+                      loan_type_id=excluded.loan_type_id,agreed_installments=excluded.agreed_installments,last_digits=excluded.last_digits,rate_behavior=excluded.rate_behavior,day_count=excluded.day_count""")
+                    .params(id, own == null ? l.loanType() : "OTHER", l.rate(), l.rateType().name(), installments(m, r), l.installment(), Money.orZero(l.insurance()), l.paymentDay(), l.originalAmount(), l.startDate(),
+                            own, l.agreedInstallments(), blank(l.lastDigits()), l.rateBehavior(), basis(l.dayCount()).name()).update();
         }
     }
 
@@ -160,7 +212,12 @@ public class AccountService {
     }
 
     public static Amortization.Plan schedule(AccountRow a, LocalDate today) {
-        return schedulePlan(a.debt(), a.monthlyRate(), a.installmentsLeft(), a.installment(), a.insurance(), nextDue(a, today));
+        return schedulePlan(a.debt(), a.monthlyRate(), a.installmentsLeft(), a.installment(), a.insurance(), new Amortization.Calendar(nextDue(a, today), a.paymentDay(), a.dayCount()));
+    }
+
+    /** Lo que se paga cada mes, con seguros. */
+    public static BigDecimal monthlyPayment(AccountRow a, LocalDate today) {
+        return (a.installment() != null ? a.installment() : schedule(a, today).rows().getFirst().installment()).add(a.insurance());
     }
 
     /**
@@ -168,8 +225,10 @@ public class AccountService {
      * si la anterior quedó sin pagar, se devuelve la vencida.
      */
     public static LocalDate nextDue(AccountRow a, LocalDate today) {
+        if (a.statementOpen(today)) return a.statementDue();
         Integer day = a.type() == AccountType.LOAN ? a.paymentDay() : a.dueDay();
         if (day == null) return null;
+        if (a.statementCut() != null && !a.statementDue().isBefore(today)) return CardPurchase.nextDay(a.statementDue().plusDays(15), day); // el extracto ya está pagado
         LocalDate next = CardPurchase.nextDay(today, day);
         LocalDate paid = a.lastPayment();
         if (a.type() == AccountType.LOAN) {
@@ -185,20 +244,24 @@ public class AccountService {
         LoanView loan = null;
         if (a.type() == AccountType.CREDIT_CARD)
             card = new CardView(a.creditLimit(), a.debt(), a.creditLimit().add(a.balance()), Money.percent(a.debt(), a.creditLimit()), a.cutDay(), a.dueDay(),
-                    a.annualRate(), a.monthlyFee(), a.plannedPayment(), a.cutDay() == null ? null : CardPurchase.nextDay(today, a.cutDay()), nextDue(a, today));
+                    a.annualRate(), a.monthlyFee(), a.plannedPayment(), a.cutDay() == null ? null : CardPurchase.nextDay(today, a.cutDay()), nextDue(a, today),
+                    a.statementPending(), a.statementOpen(today), a.missingCut(today));
         if (a.type() == AccountType.LOAN) {
             BigDecimal installment = a.installment();
             LocalDate end = null;
             BigDecimal interest = Money.ZERO;
             String problem = null;
+            Integer projected = null;
             if (a.debt().signum() > 0) try {
                 var plan = schedule(a, today);
                 installment = a.installment() != null ? a.installment() : plan.rows().getFirst().installment();
                 end = plan.endDate();
+                projected = plan.months();
                 interest = plan.totalInterest();
             } catch (IllegalArgumentException e) { problem = e.getMessage(); }
             loan = new LoanView(a.loanType(), a.rate(), a.rateType(), Rates.effectiveAnnualPercent(a.monthlyRate()), a.installmentsLeft(), a.remainingInstallments(), installment,
-                    a.installment(), a.insurance(), a.paymentDay(), a.originalAmount(), a.startDate(), a.debt().signum() > 0 ? nextDue(a, today) : null, end, interest, problem);
+                    a.installment(), a.insurance(), a.paymentDay(), a.originalAmount(), a.startDate(), a.debt().signum() > 0 ? nextDue(a, today) : null, end, interest, problem,
+                    a.loanTypeName(), a.agreedInstallments(), a.lastDigits(), a.rateBehavior(), a.dayCount(), projected);
         }
         return new View(a.id(), a.name(), a.type(), a.institution(), a.currency(), a.type().debt() ? a.openingBalance().negate() : a.openingBalance(), a.openingDate(),
                 a.isPrivate(), a.gmfApplies(), a.archived(), a.ownerId(), a.ownerName(), a.balance(), a.reserved(),

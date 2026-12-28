@@ -34,6 +34,7 @@ import org.springframework.web.bind.annotation.RestController;
 @RequestMapping("/api")
 class HouseholdController {
     record Name(@NotBlank @Size(max = 80) String name) {}
+    record Plan(String code, String name, int maxMembers, int maxAccounts) {}
     record Household(UUID id, String name, String role, String planCode, String planName, int maxMembers, int maxAccounts, String features) {}
     record Person(UUID userId, String fullName, String email, String role) {}
     record InviteRequest(@NotBlank @Email @Size(max = 254) String email, @NotNull @Pattern(regexp = "ADMIN|MEMBER|VIEWER") String role) {}
@@ -60,6 +61,8 @@ class HouseholdController {
                 FROM household_member m JOIN household h ON h.id=m.household_id JOIN subscription s ON s.household_id=h.id
                 JOIN plan p ON p.code=s.plan_code WHERE m.user_id=? ORDER BY m.joined_at""").param(access.userId()).query(Household.class).list();
     }
+
+    @GetMapping("/plans") List<Plan> plans() { return db.sql("SELECT code,name,max_members,max_accounts FROM plan ORDER BY max_members,max_accounts").query(Plan.class).list(); }
 
     @PostMapping("/households") @ResponseStatus(HttpStatus.CREATED) UUID create(@Valid @RequestBody Name r) { return service.create(access.userId(), r.name()); }
 

@@ -69,7 +69,9 @@ final class SheetReader {
             case NUMERIC -> {
                 if (DateUtil.isCellDateFormatted(cell)) yield new Value(cell.getLocalDateTimeCellValue().toLocalDate().toString(), null, false);
                 BigDecimal n = BigDecimal.valueOf(cell.getNumericCellValue()).setScale(2, java.math.RoundingMode.HALF_UP).stripTrailingZeros();
-                yield new Value(n.toPlainString(), n, false);
+                // El texto conserva más decimales: una tasa puede necesitarlos.
+                boolean percent = cell.getCellStyle().getDataFormatString() != null && cell.getCellStyle().getDataFormatString().contains("%");
+                yield new Value(BigDecimal.valueOf(cell.getNumericCellValue() * (percent ? 100 : 1)).setScale(6, java.math.RoundingMode.HALF_UP).stripTrailingZeros().toPlainString() + (percent ? "%" : ""), n, false);
             }
             case BOOLEAN -> new Value(String.valueOf(cell.getBooleanCellValue()), null, false);
             case ERROR -> new Value("#ERROR", null, true);

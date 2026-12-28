@@ -54,7 +54,7 @@ abstract class ApiTest {
         Response post(String path, Object body) { return call(cookie, HttpMethod.POST, path(path), body); }
         Response put(String path, Object body) { return call(cookie, HttpMethod.PUT, path(path), body); }
         Response delete(String path) { return call(cookie, HttpMethod.DELETE, path(path), null); }
-        private String path(String p) { return p.startsWith("/api") ? p : "/api/households/" + home + p; }
+        String path(String p) { return p.startsWith("/api") ? p : "/api/households/" + home + p; }
 
         Response upload(String name, byte[] bytes) {
             return run(MockMvcRequestBuilders.multipart(path("/imports")).file(new MockMultipartFile("file", name, null, bytes)).with(csrf()).cookie(new Cookie("FLUIA_SESSION", cookie)));

@@ -59,7 +59,7 @@ class AuthController {
     @PostMapping("/logout") ResponseEntity<Void> logout(HttpServletRequest request) {
         String token = SessionFilter.token(request);
         if (token != null) auth.closeSession(token);
-        return ResponseEntity.noContent().header(HttpHeaders.SET_COOKIE, cookie("", Duration.ZERO)).build();
+        return ResponseEntity.noContent().header(HttpHeaders.SET_COOKIE, cookie("", Duration.ZERO), renewCsrf()).build();
     }
 
     @PostMapping("/forgot") ResponseEntity<Void> forgot(@Valid @RequestBody Forgot r) { auth.forgot(r.email()); return ResponseEntity.accepted().build(); }
@@ -80,12 +80,15 @@ class AuthController {
     }
 
     private ResponseEntity<Me> open(UUID userId) {
-        return ResponseEntity.ok().header(HttpHeaders.SET_COOKIE, cookie(auth.openSession(userId), props.sessionMax())).body(me(userId));
+        return ResponseEntity.ok().header(HttpHeaders.SET_COOKIE, cookie(auth.openSession(userId), props.sessionMax()), renewCsrf()).body(me(userId));
     }
 
     private Me me(UUID id) {
         return db.sql("SELECT id,email,full_name,currency,locale,time_zone,mfa_enabled FROM app_user WHERE id=?").param(id).query(Me.class).single();
     }
+
+    /** Descarta el token anterior; la siguiente respuesta entrega uno nuevo. */
+    private static String renewCsrf() { return ResponseCookie.from("XSRF-TOKEN", "").path("/").maxAge(Duration.ZERO).build().toString(); }
 
     private String cookie(String value, Duration age) {
         return ResponseCookie.from(COOKIE, value).httpOnly(true).secure(props.secureCookie()).sameSite("Strict").path("/api").maxAge(age).build().toString();

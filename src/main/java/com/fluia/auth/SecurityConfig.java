@@ -19,7 +19,9 @@ class SecurityConfig {
     @Bean
     SecurityFilterChain security(HttpSecurity http, AuthService auth, FluiaProperties props) throws Exception {
         return http
-                .csrf(c -> c.spa())
+                // La sesión se valida en cada petición y Spring lo tomaría como una entrada nueva: cambiaría el token en cada
+                // respuesta y rechazaría envíos simultáneos. AuthController lo renueva al entrar y al salir.
+                .csrf(c -> c.spa().sessionAuthenticationStrategy((authentication, request, response) -> { }))
                 .sessionManagement(s -> s.sessionCreationPolicy(SessionCreationPolicy.STATELESS))
                 .addFilterBefore(new SessionFilter(auth), UsernamePasswordAuthenticationFilter.class)
                 .authorizeHttpRequests(a -> {

@@ -163,7 +163,7 @@ class ImportService {
                 UUID link = i.linkKey() == null || kind != RecurringService.Kind.OBLIGATION ? null : cards.get(i.linkKey());
                 UUID category = kind == RecurringService.Kind.OBLIGATION ? null : i.categoryId();
                 recurring.create(m, new RecurringService.Request(kind, i.name(), i.amount(), category, r.accountId(), link, Recurrence.Frequency.MONTHLY, day(r.month(), i.day() == null ? 1 : i.day()), null, 3,
-                        i.needsReview() || i.day() == null, false, true, null));
+                        i.needsReview() || i.day() == null, false, true, null, null, null));
                 recurringCount++;
                 if (kind == RecurringService.Kind.EXPENSE && category != null) budget.merge(category, i.amount(), BigDecimal::add);
             } catch (ApiException e) { throw new ApiException(e.status(), origin.sheet() + ", fila " + origin.row() + " («" + i.name() + "»): " + e.getMessage()); }

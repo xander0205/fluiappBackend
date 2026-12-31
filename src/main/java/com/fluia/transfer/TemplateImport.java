@@ -317,7 +317,7 @@ class TemplateImport {
             UUID debt = account("Deuda que paga");
             if (debt != null && items.stream().anyMatch(r -> r.active() && debt.equals(r.debtAccountId()))) throw new Exists("Esa deuda ya tiene un pago programado");
             recurring.create(m, new RecurringService.Request(kind, name, money("Valor"), category("Categoría", kind.name()), account("Cuenta"), debt, Recurrence.Frequency.valueOf(choice("Frecuencia")),
-                    date("Primera fecha"), date("Fecha final"), whole("Avisar días antes"), yes("Valor por confirmar"), yes("Privado"), true, false));
+                    date("Primera fecha"), date("Fecha final"), whole("Avisar días antes"), yes("Valor por confirmar"), yes("Privado"), true, false, date("Factura desde"), date("Factura hasta")));
         }
 
         private void budget(List<String> warnings) {

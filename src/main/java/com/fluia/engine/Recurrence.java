@@ -21,6 +21,11 @@ public final class Recurrence {
         }
     }
 
+    /** Período facturado del vencimiento número n. El final se cuenta como el día antes del período siguiente: así un mes completo sigue siendo completo. */
+    public static LocalDate[] period(LocalDate start, LocalDate end, Frequency frequency, int n) {
+        return new LocalDate[] {at(start, frequency, n), at(end.plusDays(1), frequency, n).minusDays(1)};
+    }
+
     private static LocalDate at(LocalDate start, Frequency frequency, int n) {
         return switch (frequency) {
             case WEEKLY -> start.plusWeeks(n);

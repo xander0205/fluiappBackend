@@ -9,6 +9,24 @@ import org.junit.jupiter.api.Test;
 import tools.jackson.databind.JsonNode;
 
 class PlanningIT extends ApiTest {
+    @Test void elPeriodoFacturadoAvanzaConCadaVencimientoYQuedaEnElPago() throws Exception {
+        User u = new User("ana");
+        UUID bank = u.account("Banco", "BANK", "1000");
+        var start = java.time.YearMonth.from(TODAY).minusMonths(1);
+        var body = new java.util.HashMap<String, Object>(Map.of("kind", "EXPENSE", "name", "Celular", "amount", 40, "categoryId", u.category("UTILITIES"), "accountId", bank, "frequency", "MONTHLY", "startDate", TODAY.minusDays(2).toString()));
+        assertThat(u.post("/recurring", with(body, "periodStart", start.atDay(1))).detail()).contains("inicio y el fin");
+        assertThat(u.post("/recurring", with(with(body, "periodStart", start.atDay(9)), "periodEnd", start.atDay(8))).detail()).contains("terminar después");
+        assertThat(u.post("/recurring", with(with(with(body, "kind", "INCOME"), "periodStart", start.atDay(1)), "periodEnd", start.atEndOfMonth())).status()).isEqualTo(422);
+        UUID id = ok(u.post("/recurring", with(with(body, "periodStart", start.atDay(1)), "periodEnd", start.atEndOfMonth()))).id();
+        var due = u.get("/recurring/due?days=45").body();
+        assertThat(due.get(0).get("periodEnd").asString()).isEqualTo(start.atEndOfMonth().toString());
+        assertThat(due.get(1).get("periodStart").asString()).isEqualTo(start.plusMonths(1).atDay(1).toString());
+        assertThat(due.get(1).get("periodEnd").asString()).as("un mes completo sigue completo").isEqualTo(start.plusMonths(1).atEndOfMonth().toString());
+        ok(u.post("/recurring/" + id + "/occurrences/" + TODAY.minusDays(2) + "/confirm", Map.of("accountId", bank, "amount", 41, "date", TODAY.toString())));
+        assertThat(u.get("/transactions").body().at("/items/0/notes").asString()).startsWith("Factura del ");
+    }
+    private static Map<String, Object> with(Map<String, Object> m, String k, Object v) { var r = new java.util.HashMap<>(m); r.put(k, v.toString()); return r; }
+
     static final String MONTH = YearMonth.from(TODAY).toString();
 
     @Test void reservarNoEsGastarPeroReduceLoDisponible() {

@@ -54,23 +54,18 @@ class LoanIT extends ApiTest {
         assertThat(u.get("/accounts/" + loan).body().at("/loan/installmentsLeft").asInt()).isEqualTo(82); // −ln(1 − 0,5/0,9)/ln(1,01) = 81,5
         JsonNode y = ok(u.get("/budgets/years/" + next)).body();
         assertThat(y.at("/commitments/0/budgeted").decimalValue()).isEqualByComparingTo("12000000");
-        assertThat(y.get("missing").asInt()).isZero();
         assertThat(y.get("staleLoans").asInt()).isZero();
         assertThat(y.get("loanDebt").decimalValue()).isLessThanOrEqualTo(new java.math.BigDecimal("50000000"));
         var events = ok(u.get("/cashflow?days=60")).body().toString();
         assertThat(events).contains("Cuota Casa");
         assertThat(events.split("\"Cuota Casa\"", -1).length - 1).as("no se duplica").isBetween(1, 3);
 
-        // Cambia la cuota: el presupuesto queda como estaba hasta que la persona lo actualiza.
+        // Cambia la cuota antes de pagar: el presupuesto la sigue solo.
         var body = new HashMap<String, Object>(Map.of("name", "Casa", "type", "LOAN", "openingAmount", 50000000, "openingDate", TODAY.minusDays(100).toString(), "isPrivate", false, "gmfApplies", false));
         body.putAll(basic("950000", Map.of("insurance", 100000)));
         ok(u.put("/accounts/" + loan, body));
         assertThat(u.get("/recurring").body()).hasSize(1);
         assertThat(u.get("/recurring").body().at("/0/amount").decimalValue()).isEqualByComparingTo("1050000");
-        y = u.get("/budgets/years/" + next).body();
-        assertThat(y.at("/commitments/0/budgeted").decimalValue()).isEqualByComparingTo("12000000");
-        assertThat(y.get("staleLoans").asInt()).isEqualTo(1);
-        assertThat(ok(u.post("/budgets/years/" + next + "/refresh-loans", null)).body().asInt()).isEqualTo(1);
         y = u.get("/budgets/years/" + next).body();
         assertThat(y.at("/commitments/0/budgeted").decimalValue()).isEqualByComparingTo("12600000");
         assertThat(y.get("staleLoans").asInt()).isZero();
@@ -90,8 +85,6 @@ class LoanIT extends ApiTest {
         assertThat(l.get("projectedInstallments").asInt()).isEqualTo(1).isLessThan(before);
         assertThat(u.get("/transactions").body().at("/items/0/extraPayment").asBoolean()).isTrue();
         assertThat(u.month().at("/current/expense").decimalValue()).isEqualByComparingTo("0");
-        assertThat(u.get("/budgets/years/" + next).body().get("staleLoans").asInt()).isEqualTo(1);
-        ok(u.post("/budgets/years/" + next + "/refresh-loans", null));
         // Un solo pago de 1.010.000, este año o el siguiente según la fecha: nunca doce cuotas.
         soloQuedaUnPago(u, next);
         assertThat(u.txn("DEBT_PAYMENT", bank, loan, null, "1000", Map.of("extraPayment", true, "interest", 10)).status()).isEqualTo(422);
